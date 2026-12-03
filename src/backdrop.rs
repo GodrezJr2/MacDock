@@ -52,18 +52,43 @@ struct Latest {
     fresh: bool,
 }
 
+/// Session, pool and FrameArrived token of a capture being stopped.
+type Teardown = Sendable<(GraphicsCaptureSession, Direct3D11CaptureFramePool, i64)>;
+
 struct Cap {
-    session: GraphicsCaptureSession,
-    pool: Direct3D11CaptureFramePool,
+    live: Option<Teardown>,
     latest: Arc<Sendable<Mutex<Latest>>>,
     rect: RECT,               // the window on screen when its crop was read
     crop: Option<(RECT, Pixmap)>, // screen rect and pixels of the part under the dock
 }
 
+/// Close() waits on a lock inside GraphicsCapture.dll that a frame callback in flight can hold for good: on the
+/// UI thread that froze the whole dock (hang.log, 3 Dec 2026, drop of Cap in Backdrop::update). Captures are
+/// stopped on this worker instead; if one ever sticks there, only that worker waits.
+fn closer() -> &'static Mutex<std::sync::mpsc::Sender<Teardown>> {
+    static TX: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<Teardown>>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Teardown>();
+        let _ = std::thread::Builder::new().name("capture-close".into()).spawn(move || {
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            for t in rx {
+                let (session, pool, token) = &t.0;
+                let _ = pool.RemoveFrameArrived(windows::Foundation::EventRegistrationToken { Value: *token });
+                let _ = session.Close();
+                let _ = pool.Close();
+            }
+        });
+        Mutex::new(tx)
+    })
+}
+
 impl Drop for Cap {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        if let Some(t) = self.live.take() {
+            if let Ok(tx) = closer().lock() {
+                let _ = tx.send(t);
+            }
+        }
     }
 }
 
@@ -240,7 +265,6 @@ impl Backdrop {
                 }
                 Ok(())
             });
-            pool.FrameArrived(&handler).ok()?;
             // Windows 10 has no borderless capture (IsBorderRequired is Windows 11 / 20348+): every captured window
             // would get a yellow frame. Skip live capture there; the dock keeps its wallpaper glass.
             if NO_BORDERLESS.load(Ordering::Relaxed) {
@@ -252,8 +276,11 @@ impl Backdrop {
                 return None;
             }
             let _ = session.SetIsCursorCaptureEnabled(false);
-            session.StartCapture().ok()?;
-            Some(Cap { session, pool, latest, rect: RECT::default(), crop: None })
+            let token = pool.FrameArrived(&handler).ok()?.Value;
+            // from here on a Cap exists, so every way out stops the capture on the closer thread
+            let cap = Cap { live: Some(Sendable((session, pool, token))), latest, rect: RECT::default(), crop: None };
+            cap.live.as_ref()?.0 .0.StartCapture().ok()?;
+            Some(cap)
         }
     }
 
