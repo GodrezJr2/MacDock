@@ -6,6 +6,13 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- The exe now carries its name, version, publisher and copyright (Properties → Details), which also makes it
+  look less like an anonymous binary to antivirus heuristics (#8, #10).
+- `UpdateCheck` in config.json turns off the automatic update check; **Check for Updates** in the menu still works.
+- README: Uninstall steps, a Privacy section listing everything MacDock sends over the network, and a code
+  signing policy ahead of signing releases through SignPath.
+
 ## [0.6.1] - 2026-12-02
 
 ### Added

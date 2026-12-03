@@ -840,7 +840,9 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     winkey::set(app.dock.config().win_spotlight);
     snow::set(app.dock.config().snowing());
     update::cleanup();
-    update::start();
+    if app.dock.config().update_check {
+        update::start(); // the menu's "Check for Updates" still works when this is off
+    }
     hang::watch(hwnd);
     if std::env::args().any(|a| a == "--settings") {
         app.open_settings();

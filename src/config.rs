@@ -30,6 +30,8 @@ pub struct Config {
     /// ({Key, Launch, Exe, Aumid, Name}).
     pub recent: Vec<Value>,
     pub show_recents: bool,
+    /// Ask GitHub for a newer MacDock release at start and every 6 hours (nothing installs without a click).
+    pub update_check: bool,
     /// Hovering an app with two or more windows fans their snapshots out above its icon.
     pub window_fan: bool,
     /// A tap of the Windows key opens Spotlight instead of Start.
@@ -149,6 +151,7 @@ impl Default for Config {
             icon_overrides: Map::new(),
             recent: Vec::new(),
             show_recents: true,
+            update_check: true,
             window_fan: true,
             win_spotlight: false,
             seasonal: "auto".into(),
@@ -210,6 +213,7 @@ impl Config {
         b("AiUsage", &mut c.ai_usage);
         b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
+        b("UpdateCheck", &mut c.update_check);
         b("WindowFan", &mut c.window_fan);
         b("WinKeySpotlight", &mut c.win_spotlight);
         b("Snow", &mut c.snow);
@@ -297,6 +301,7 @@ impl Config {
             "IconOverrides": self.icon_overrides,
             "Recent": self.recent,
             "ShowRecents": self.show_recents,
+            "UpdateCheck": self.update_check,
             "WindowFan": self.window_fan,
             "WinKeySpotlight": self.win_spotlight,
             "Seasonal": self.seasonal,

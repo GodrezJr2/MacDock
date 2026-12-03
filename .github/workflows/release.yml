@@ -35,6 +35,40 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # Code signing through SignPath Foundation (free for open source). Runs once the repository has the
+      # SIGNPATH_API_TOKEN secret and the SIGNPATH_ORGANIZATION_ID variable; until then releases stay unsigned.
+      # Each request waits for a manual approval on signpath.io, so approve it there after pushing the tag.
+      - name: Upload unsigned exe for signing
+        id: unsigned
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macdock-unsigned
+          path: target/release/macdock.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MacDock' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: |
+          Copy-Item signed\macdock.exe target\release\macdock.exe -Force
+          $sig = Get-AuthenticodeSignature target\release\macdock.exe
+          if ($sig.Status -ne 'Valid') { throw "signed exe is not valid: $($sig.Status) $($sig.StatusMessage)" }
+          "Signed by $($sig.SignerCertificate.Subject)"
+
       - name: Checksum
         shell: pwsh
         run: |
