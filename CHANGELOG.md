@@ -6,6 +6,22 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-05
+
+### Fixed
+- The dock could still freeze after 0.6.2: starting a live glass capture could wait forever on the graphics
+  device a stuck capture held. All live glass capture now runs on its own thread with its own graphics device,
+  so the dock never waits on it. A capture thread stuck for 3 seconds is replaced (the glass shows the plain
+  wallpaper meanwhile), and after a few of those live glass stays off until the next start.
+- Changing displays (plugging in a monitor, resolution or scaling changes) reloaded every app icon of every
+  dock from disk and could make the dock stop answering for a while; icons already loaded are now reused.
+- hang.log now also records where the capture threads are, and logs a replaced capture thread.
+
+### Added
+- Alt+Tab per screen and per virtual desktop, like separate workspaces: the switcher opens on the monitor you
+  are working on and lists only the apps on the current virtual desktop. **Settings → Desktop → Alt+Tab:
+  windows on this screen only** also limits it to the windows on that monitor.
+
 ## [0.6.2] - 2026-12-03
 
 ### Fixed

@@ -143,6 +143,67 @@ fn write_report(thread: HANDLE) {
         }
         std::thread::sleep(Duration::from_millis(700));
     }
+    // the UI thread may be waiting on one of these (live glass capture, 4 Dec 2026)
+    let others: Vec<(&'static str, u32)> = THREADS.lock().map(|t| t.clone()).unwrap_or_default();
+    for (name, tid) in others {
+        s += &thread_samples(name, tid, 1);
+    }
+    append(&s);
+}
+
+/// Other threads worth a stack in hang.log, newest last.
+static THREADS: std::sync::Mutex<Vec<(&'static str, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Call on a worker thread the UI thread may end up waiting on.
+pub fn register(name: &'static str) {
+    let tid = unsafe { GetCurrentThreadId() };
+    if let Ok(mut t) = THREADS.lock() {
+        if t.len() >= 12 {
+            t.remove(0);
+        }
+        t.push((name, tid));
+    }
+}
+
+/// `n` stack samples of thread `tid`, 300 ms apart.
+fn thread_samples(name: &str, tid: u32, n: usize) -> String {
+    let Ok(h) = (unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, false, tid) }) else {
+        return String::new(); // ended
+    };
+    let mut s = String::new();
+    for i in 0..n {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let mut frames = [0u64; 40];
+        let k = sample(h, &mut frames);
+        s += &format!("thread {name} ({tid}) sample {i}:\n");
+        for &a in &frames[..k] {
+            s += &format!("  {}\n", module_of(a));
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    s
+}
+
+/// Log a worker that got stuck without the UI hanging: what happened, and where each thread sits. Returns at once.
+pub fn report_threads(what: &str, threads: &[(&'static str, u32)]) {
+    let what = what.to_string();
+    let threads = threads.to_vec();
+    let _ = std::thread::Builder::new().name("hang-report".into()).spawn(move || {
+        let mut s = format!("MacDock {} at {}: {what}\n", env!("CARGO_PKG_VERSION"), crate::hang::now());
+        for (name, tid) in threads {
+            s += &thread_samples(name, tid, 2);
+        }
+        append(&s);
+    });
+}
+
+fn append(s: &str) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock();
     let path = format!("{}\\hang.log", crate::config::dir());
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let keep: String = old.chars().rev().take(60_000).collect::<Vec<_>>().into_iter().rev().collect();

@@ -80,6 +80,7 @@ pub enum DockEv {
     /// something behind the plate changed (true: windows moved; false: a window drew)
     Backdrop(bool),
     BackdropTick,
+    BackdropReady, // the capture worker finished new strips
     /// look again shortly after windows changed: a window opening is still cloaked during its animation
     BackdropRecheck,
     /// files are being dragged over the dock (true) or left / were dropped (false)
@@ -161,6 +162,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER => ev(h, DockEv::Wallpaper),
         CB_APPBAR => ev(h, DockEv::AppBar(w.0, l.0)),
+        crate::backdrop::WM_BACKDROP if w.0 == 2 => ev(h, DockEv::BackdropReady),
         crate::backdrop::WM_BACKDROP => ev(h, DockEv::Backdrop(w.0 == 1)),
         crate::fan::WM_FAN_PICK => ev(h, DockEv::FanPick(w.0 as isize)),
         // the session is ending and we may not get another chance: put the taskbar back now
@@ -804,6 +806,29 @@ impl Dock {
 
     /// The shell icon for an item, put on a squircle tile when tiles are on (fetched big, tiled at draw size).
     fn app_icon(&self, key: &str, spec: &str, exe: Option<&str>) -> Option<Rc<Pixmap>> {
+        // A display change reloads every icon of every dock on the UI thread, and a slow shell lookup or PNG
+        // decode there made the dock stop answering (hang.log, 4 Dec 2026). Same inputs, same pixels: reuse them.
+        thread_local! {
+            static DONE: std::cell::RefCell<HashMap<(String, Option<String>, Option<String>, u32, bool), Rc<Pixmap>>> =
+                std::cell::RefCell::new(HashMap::new());
+        }
+        let over = self.cfg.icon_overrides.get(key).and_then(|v| v.as_str()).map(String::from);
+        let ck = (spec.to_lowercase(), exe.map(str::to_lowercase), over, self.icon_px(), self.cfg.icon_tiles);
+        if let Some(pm) = DONE.with(|d| d.borrow().get(&ck).cloned()) {
+            return Some(pm);
+        }
+        let pm = self.app_icon_uncached(key, spec, exe)?;
+        DONE.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.len() >= 400 {
+                d.clear();
+            }
+            d.insert(ck, pm.clone());
+        });
+        Some(pm)
+    }
+
+    fn app_icon_uncached(&self, key: &str, spec: &str, exe: Option<&str>) -> Option<Rc<Pixmap>> {
         let px = self.icon_px();
         if spec == APPS_ITEM && !self.cfg.icon_overrides.contains_key(key) {
             return apps_icon().and_then(|raw| tile::make(&raw, px)).map(Rc::new);
@@ -2400,6 +2425,14 @@ impl Dock {
             DockEv::BackdropTick => {
                 self.bd_timer = false;
                 self.backdrop_tick();
+            }
+            DockEv::BackdropReady => {
+                if let Some(b) = self.backdrop.as_mut() {
+                    if b.take() && !self.hidden {
+                        self.backdrop_gen += 1;
+                        self.wake();
+                    }
+                }
             }
             DockEv::Flash(h) => self.wants_attention(HWND(h as *mut _)),
             // Windows sends a burst while monitors come and go: settle first
