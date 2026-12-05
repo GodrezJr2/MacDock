@@ -53,6 +53,8 @@ pub struct Config {
     // the widget layout is its own "Widgets" object (widget_cfg.rs), written by the widget window
     /// macOS-style Alt+Tab: one icon per app in a frosted panel (replaces the Windows switcher).
     pub app_switcher: bool,
+    /// Alt+Tab lists only the windows on the monitor it opens on (and the current virtual desktop always).
+    pub switcher_this_screen: bool,
     /// How long the Genie minimize takes, in ms (restoring takes a little less).
     pub genie_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
@@ -160,6 +162,7 @@ impl Default for Config {
             dock_batteries: true,
             desktop_widgets: true,
             app_switcher: true,
+            switcher_this_screen: true, // harmless with one monitor: every window is on it
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
@@ -223,6 +226,7 @@ impl Config {
         b("SecondaryDocks", &mut c.secondary_docks);
         b("DesktopWidgets", &mut c.desktop_widgets);
         b("AppSwitcher", &mut c.app_switcher);
+        b("SwitcherThisScreen", &mut c.switcher_this_screen);
         b("ReduceMotion", &mut c.reduce_motion);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
@@ -312,6 +316,7 @@ impl Config {
             "SecondaryDocks": self.secondary_docks,
             "DesktopWidgets": self.desktop_widgets,
             "AppSwitcher": self.app_switcher,
+            "SwitcherThisScreen": self.switcher_this_screen,
             "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
@@ -345,6 +350,11 @@ impl Config {
         }
     }
 
+}
+
+/// The Alt+Tab "this screen only" switch as it is on disk now (read per Alt+Tab, so it applies at once).
+pub fn switcher_this_screen() -> bool {
+    read_disk().and_then(|v| v.get("SwitcherThisScreen").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_this_screen)
 }
 
 /// config.json as it is on disk now.

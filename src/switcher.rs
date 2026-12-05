@@ -14,14 +14,19 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use tiny_skia::{Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::config;
 use crate::gfx::{self, Font, Surface};
 use crate::shell::{self, AppWindow, Shell};
 
@@ -68,6 +73,41 @@ struct Switcher {
     cell: f32, // device px
     glass: Option<Pixmap>,
     surface: Option<Surface>,
+    vdm: Option<IVirtualDesktopManager>, // None if COM has no virtual desktops: every window is taken as on this one
+    mon: isize, // HMONITOR the switcher opens on, picked per Alt+Tab
+    this_screen: bool, // list only the windows on `mon`
+}
+
+/// Whether a window is listed: on the current virtual desktop, and on the switcher's monitor when only
+/// this screen is wanted. Windows on other screens are left where they are; they are just not listed.
+fn listed(on_desktop: bool, mon: isize, this_screen: bool, want: isize) -> bool {
+    on_desktop && (!this_screen || mon == want)
+}
+
+/// The monitor the switcher opens on: the foreground window's, else the cursor's.
+fn target_monitor() -> isize {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() {
+            return MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST).0 as isize;
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY).0 as isize
+    }
+}
+
+fn monitor_of(h: HWND) -> isize {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            // a minimized window's own rect sits at -32000: use the place it restores to
+            let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(h, &mut wp).is_ok() {
+                return MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST).0 as isize;
+            }
+        }
+        MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize
+    }
 }
 
 fn paint(rgb: (u8, u8, u8), a: u8) -> Paint<'static> {
@@ -112,9 +152,18 @@ impl Switcher {
         HWND(HWND_SW.load(Ordering::Relaxed) as *mut _)
     }
 
+    /// Whether the window belongs in this switcher. A COM error keeps the window: better one extra than none.
+    fn lists(&self, h: HWND) -> bool {
+        let on_desktop = match &self.vdm {
+            Some(v) => unsafe { v.IsWindowOnCurrentVirtualDesktop(h) }.map_or(true, |b| b.as_bool()),
+            None => true,
+        };
+        listed(on_desktop, monitor_of(h), self.this_screen, self.mon)
+    }
+
     /// Running apps, most recently used first (the z-order), one entry per app.
     fn collect(&mut self) {
-        let wins = self.shell.app_windows();
+        let wins: Vec<AppWindow> = self.shell.app_windows().into_iter().filter(|w| self.lists(w.hwnd)).collect();
         let mut apps: Vec<App> = Vec::new();
         let px = self.icon_px;
         for w in &wins {
@@ -145,10 +194,10 @@ impl Switcher {
         self.apps = apps;
     }
 
-    /// Size and centre the panel on the monitor of the foreground window.
+    /// Size and centre the panel on the switcher's monitor.
     fn place(&mut self) {
         unsafe {
-            let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+            let mon = HMONITOR(self.mon as *mut _);
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let (mut dx, mut dy) = (96u32, 96u32);
@@ -309,6 +358,9 @@ impl Switcher {
     }
 
     fn start(&mut self, back: bool) {
+        // read per Alt+Tab, so the Settings switch applies to the next one
+        self.this_screen = config::switcher_this_screen();
+        self.mon = target_monitor();
         if self.icon_px == 0 {
             self.place();
         }
@@ -552,9 +604,11 @@ pub fn start() {
             return;
         };
         HWND_SW.store(hwnd.0 as isize, Ordering::Relaxed);
+        let vdm: Option<IVirtualDesktopManager> = CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok();
         let sw = Switcher {
             hwnd, shell: Shell::default(), icons: HashMap::new(), icon_px: 0, apps: Vec::new(), sel: 0, shown: false,
             s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, surface: None,
+            vdm, mon: target_monitor(), this_screen: true,
         };
         STATE.with(|st| *st.borrow_mut() = Some(sw));
         with(|s| {
@@ -592,6 +646,18 @@ fn hook_thread() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_keeps_current_desktop_and_optionally_this_screen() {
+        // this screen only: a window on the other monitor is out, even on the current desktop
+        assert!(listed(true, 1, true, 1));
+        assert!(!listed(true, 2, true, 1));
+        // all screens: the other monitor's windows are listed
+        assert!(listed(true, 2, false, 1));
+        // another virtual desktop is out whatever the monitor
+        assert!(!listed(false, 1, true, 1));
+        assert!(!listed(false, 2, false, 1));
+    }
 
     // 125% display scale, the laptop screen: the panel inset is 40 DIPs and the name sits 12 DIPs in
     const S: f32 = 1.25;
