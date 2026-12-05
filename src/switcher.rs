@@ -84,17 +84,25 @@ fn listed(on_desktop: bool, mon: isize, this_screen: bool, want: isize) -> bool 
     on_desktop && (!this_screen || mon == want)
 }
 
-/// The monitor the switcher opens on: the foreground window's, else the cursor's.
+/// The monitor the switcher opens on: the foreground window's, else the cursor's. The desktop and the taskbars
+/// count as no window: the desktop spans every screen, so it would always pick the primary one even after a
+/// click on the second screen's empty desktop.
 fn target_monitor() -> isize {
     unsafe {
         let fg = GetForegroundWindow();
-        if !fg.0.is_null() {
+        if !fg.0.is_null() && !is_shell(fg) {
             return MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST).0 as isize;
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY).0 as isize
     }
+}
+
+fn is_shell(h: HWND) -> bool {
+    let mut cls = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut cls) } as usize;
+    matches!(String::from_utf16_lossy(&cls[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
 fn monitor_of(h: HWND) -> isize {
