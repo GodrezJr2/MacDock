@@ -162,7 +162,7 @@ impl Default for Config {
             dock_batteries: true,
             desktop_widgets: true,
             app_switcher: true,
-            switcher_this_screen: true, // harmless with one monitor: every window is on it
+            switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
