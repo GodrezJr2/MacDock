@@ -5,6 +5,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Manual run: build and sign only, no release. Used to check the SignPath setup with the test certificate.
+  workflow_dispatch:
+    inputs:
+      policy:
+        description: SignPath signing policy
+        default: test-signing
+        type: choice
+        options: [test-signing, release-signing]
 
 permissions:
   contents: write
@@ -25,6 +33,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check tag matches Cargo.toml version
+        if: github.event_name == 'push'
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}".TrimStart('v')
@@ -54,7 +63,7 @@ jobs:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MacDock' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          signing-policy-slug: ${{ inputs.policy || vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 3600
@@ -76,7 +85,17 @@ jobs:
           # LF line ending, so `sha256sum -c` reads it.
           [IO.File]::WriteAllText("$PWD\target\release\macdock.exe.sha256", "$hash  macdock.exe`n")
 
+      - name: Keep the signed exe (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macdock-${{ inputs.policy }}
+          path: |
+            target/release/macdock.exe
+            target/release/macdock.exe.sha256
+
       - name: Publish release
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
