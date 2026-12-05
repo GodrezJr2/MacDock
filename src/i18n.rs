@@ -183,6 +183,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Tray icons in the menu bar" => "Ikon tray di menu bar",
         "Desktop widgets" => "Widget desktop",
         "Mac-style Alt+Tab" => "Alt+Tab ala Mac",
+        "Alt+Tab: windows on this screen only" => "Alt+Tab: jendela di layar ini saja",
         "restart" => "restart",
         "Animation" => "Animasi",
         "Genie effect when minimizing" => "Efek Genie saat minimize",
