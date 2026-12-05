@@ -6,7 +6,7 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
-## [0.6.3] - 2026-12-05
+## [0.6.3] - 2026-12-06
 
 ### Fixed
 - The dock could still freeze after 0.6.2: starting a live glass capture could wait forever on the graphics
@@ -16,11 +16,18 @@ Each release on GitHub uses its section from this file as its notes.
 - Changing displays (plugging in a monitor, resolution or scaling changes) reloaded every app icon of every
   dock from disk and could make the dock stop answering for a while; icons already loaded are now reused.
 - hang.log now also records where the capture threads are, and logs a replaced capture thread.
+- The dock glass could keep showing an old wallpaper for minutes after a slideshow or live wallpaper app
+  changed it (#13): the wallpaper is now checked every 5 seconds, and redrawn at least once a minute.
+- Alt+Tab opened on the main monitor after a click on the empty desktop of another one; it now opens on the
+  screen under the pointer then.
 
 ### Added
 - Alt+Tab per screen and per virtual desktop, like separate workspaces: the switcher opens on the monitor you
   are working on and lists only the apps on the current virtual desktop. **Settings → Desktop → Alt+Tab:
   windows on this screen only** also limits it to the windows on that monitor.
+- **Settings → Dock → Show windows through the glass** turns the live window capture behind the dock off,
+  leaving a wallpaper-only glass, for graphics chips that struggle with it (#12). `"DockLiquidGlass": false`
+  in config.json is read as this setting too.
 
 ## [0.6.2] - 2026-12-03
 

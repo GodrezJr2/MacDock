@@ -49,9 +49,11 @@ jobs:
       # Code signing through SignPath Foundation (free for open source). Runs once the repository has the
       # SIGNPATH_API_TOKEN secret and the SIGNPATH_ORGANIZATION_ID variable; until then releases stay unsigned.
       # Each request waits for a manual approval on signpath.io, so approve it there after pushing the tag.
+      # Tag releases sign only once the repository variable SIGNPATH_RELEASE is 'on' (the release certificate is
+      # active); until then they ship unsigned. Manual runs always sign, to test the setup.
       - name: Upload unsigned exe for signing
         id: unsigned
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
         uses: actions/upload-artifact@v4
         with:
           name: macdock-unsigned
@@ -59,7 +61,7 @@ jobs:
           if-no-files-found: error
 
       - name: Sign with SignPath
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2 (pinned: it receives the API token)
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -72,7 +74,7 @@ jobs:
           output-artifact-directory: signed
 
       - name: Use the signed exe
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.event_name == 'workflow_dispatch' || vars.SIGNPATH_RELEASE == 'on') }}
         shell: pwsh
         run: |
           Copy-Item signed\macdock.exe target\release\macdock.exe -Force
