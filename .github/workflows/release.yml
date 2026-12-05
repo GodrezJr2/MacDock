@@ -77,7 +77,10 @@ jobs:
         run: |
           Copy-Item signed\macdock.exe target\release\macdock.exe -Force
           $sig = Get-AuthenticodeSignature target\release\macdock.exe
-          if ($sig.Status -ne 'Valid') { throw "signed exe is not valid: $($sig.Status) $($sig.StatusMessage)" }
+          # the test certificate is self-signed, so Windows does not trust its root: there a signature is enough
+          $test = '${{ inputs.policy || vars.SIGNPATH_POLICY_SLUG }}' -eq 'test-signing'
+          if (-not $sig.SignerCertificate) { throw "exe is not signed: $($sig.Status) $($sig.StatusMessage)" }
+          if (-not $test -and $sig.Status -ne 'Valid') { throw "signed exe is not valid: $($sig.Status) $($sig.StatusMessage)" }
           "Signed by $($sig.SignerCertificate.Subject)"
 
       - name: Checksum
