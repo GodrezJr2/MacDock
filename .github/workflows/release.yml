@@ -16,6 +16,8 @@ on:
 
 permissions:
   contents: write
+  # SignPath's connector checks this run and fetches its artifact with the job token (no SignPath GitHub App)
+  actions: read
 
 jobs:
   release:
