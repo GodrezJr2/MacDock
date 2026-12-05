@@ -192,6 +192,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Dock show / hide speed" => "Kecepatan muncul dock",
         "Hide delay" => "Jeda sembunyi",
         "Reduce motion" => "Kurangi gerakan",
+        "Show windows through the glass" => "Tampilkan jendela di balik kaca",
         "Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation." => "Kurangi gerakan membuat dock langsung berubah tanpa animasi. Matikan efek Genie untuk memakai animasi minimize bawaan Windows.",
         "Language" => "Bahasa",
         "Auto" => "Otomatis",

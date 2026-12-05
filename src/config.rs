@@ -65,6 +65,9 @@ pub struct Config {
     pub hide_speed: f64,
     /// Snap instead of animating: magnification, auto-hide and a very short minimize.
     pub reduce_motion: bool,
+    /// The dock's glass shows the app windows behind it, captured live (backdrop.rs). Off: the wallpaper only,
+    /// for GPUs or drivers that struggle with window capture.
+    pub live_glass: bool,
     /// Interface language: "auto" (follow Windows), "en" or "id".
     pub language: String,
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
@@ -170,6 +173,7 @@ impl Default for Config {
             hide_delay_ms: 350.0,
             hide_speed: 1.0,
             reduce_motion: false,
+            live_glass: true,
             language: "auto".into(),
             launchpad_style: "apps".into(),
             extra: Map::new(),
@@ -228,6 +232,9 @@ impl Config {
         b("AppSwitcher", &mut c.app_switcher);
         b("SwitcherThisScreen", &mut c.switcher_this_screen);
         b("ReduceMotion", &mut c.reduce_motion);
+        // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
+        b("DockLiquidGlass", &mut c.live_glass);
+        b("LiveGlass", &mut c.live_glass);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -322,6 +329,7 @@ impl Config {
             "AutoHideDelay": self.hide_delay_ms,
             "AutoHideSpeed": self.hide_speed,
             "ReduceMotion": self.reduce_motion,
+            "LiveGlass": self.live_glass,
             "Language": self.language,
             "LaunchpadStyle": self.launchpad_style,
         });
@@ -391,5 +399,20 @@ mod tests {
         assert_eq!(Config::from_value(Some(json!({ "SecondaryDocks": "false", "AppsInDock": true }))).unwrap().secondary_docks, true);
         let legacy_saved = legacy.to_value();
         assert_eq!(legacy_saved["SecondaryDocks"], Value::Bool(true));
+    }
+
+    #[test]
+    fn live_glass_default_on_and_takes_the_guessed_name() {
+        assert!(Config::default().live_glass);
+        let off = Config::from_value(Some(json!({ "LiveGlass": false, "AppsInDock": true }))).unwrap();
+        assert!(!off.live_glass);
+        // #12 wrote "DockLiquidGlass": it now works, and is saved back under the real name
+        let guessed = Config::from_value(Some(json!({ "DockLiquidGlass": false, "AppsInDock": true }))).unwrap();
+        assert!(!guessed.live_glass);
+        let saved = guessed.to_value();
+        assert_eq!(saved["LiveGlass"], Value::Bool(false));
+        assert!(saved.get("DockLiquidGlass").is_none());
+        let both = Config::from_value(Some(json!({ "DockLiquidGlass": false, "LiveGlass": true, "AppsInDock": true }))).unwrap();
+        assert!(both.live_glass);
     }
 }

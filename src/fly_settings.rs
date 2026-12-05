@@ -39,6 +39,7 @@ pub enum Key {
     HideDelay,
     HideSpeed,
     ReduceMotion,
+    LiveGlass,
     /// 0 auto, 1 English, 2 Indonesian
     Language,
     /// 0 the Apps window, 1 the classic full-screen Launchpad
@@ -138,6 +139,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::TrayIcons => Some(&mut c.tray_icons),
         Key::Genie => Some(&mut c.genie),
         Key::ReduceMotion => Some(&mut c.reduce_motion),
+        Key::LiveGlass => Some(&mut c.live_glass),
     };
     match flag {
         Some(f) => {
@@ -217,6 +219,7 @@ fn dock_rows() -> Vec<Row> {
         Row::Switch(Key::Batteries, "Wireless device batteries"),
         Row::Switch(Key::Tiles, "Icons on rounded tiles"),
         Row::Switch(Key::Badges, "Notification badges"),
+        Row::Switch(Key::LiveGlass, "Show windows through the glass"),
     ]
 }
 
@@ -438,6 +441,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::TrayIcons => b(c.tray_icons),
         Key::Genie => b(c.genie),
         Key::ReduceMotion => b(c.reduce_motion),
+        Key::LiveGlass => b(c.live_glass),
     }
 }
 
@@ -458,11 +462,11 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 30] = [
+const ALL: [Key; 31] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
-    Key::Language, Key::LaunchpadStyle, Key::Seasonal, Key::Snow,
+    Key::Language, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass,
 ];
 
 fn id_of(k: Key) -> u32 {

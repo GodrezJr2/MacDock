@@ -494,7 +494,7 @@ impl Dock {
         self.refresh(true);
         unsafe {
             SetTimer(self.hwnd, TIMER_REFRESH, 700, None);
-            SetTimer(self.hwnd, TIMER_WALLPAPER, 30_000, None);
+            SetTimer(self.hwnd, TIMER_WALLPAPER, 5_000, None);
             if self.cfg.auto_hide {
                 SetTimer(self.hwnd, TIMER_EDGE, 60, None);
             }
@@ -627,6 +627,16 @@ impl Dock {
     /// The Settings panel changed the config (already saved): redo what depends on what changed. `relayout`
     /// is false while a size slider is still being dragged (icons are cut again once it is let go).
     pub fn settings_changed(&mut self, old: &Config, relayout: bool) {
+        if old.live_glass != self.cfg.live_glass {
+            // off: stop every capture and fall back to the wallpaper glass; on: the next frame starts them again
+            if let Some(b) = self.backdrop.as_mut() {
+                b.clear();
+            }
+            self.behind = None;
+            self.backdrop_gen += 1;
+            self.drawn.clear();
+            self.wake();
+        }
         if old.auto_hide != self.cfg.auto_hide {
             let on = self.cfg.auto_hide;
             self.apply_auto_hide(on);
@@ -742,15 +752,16 @@ impl Dock {
 
     /// Read the desktop again, cheaply, and rebuild the glass only if it changed.
     fn reload_frost_if_changed(&mut self) -> bool {
-        // Rendering the desktop to compare cost ~40 ms per dock every 30 s. Do it only when the wallpaper's
-        // fingerprint moved, and every 10th check anyway (5 min) for a live wallpaper app drawing on the desktop.
+        // Checked every 5 s. Rendering the desktop to compare costs ~40 ms per dock, so do it only when the
+        // wallpaper's fingerprint moved, and every 12th check anyway (1 min) for a live wallpaper app drawing on
+        // the desktop, which changes no fingerprint (#13: the glass kept an old picture for minutes).
         let sig = gfx::wallpaper_sig();
-        if sig == self.wall_sig.0 && self.wall_sig.1 < 10 {
+        if sig == self.wall_sig.0 && self.wall_sig.1 < 12 {
             self.wall_sig.1 += 1;
             return false;
         }
         // just moved: look once more next time too, in case this render caught the new picture mid fade
-        self.wall_sig = (sig, if sig == self.wall_sig.0 { 0 } else { 10 });
+        self.wall_sig = (sig, if sig == self.wall_sig.0 { 0 } else { 12 });
         let fh = (240.0 * self.screen_h / self.screen_w).round().max(1.0) as u32;
         let now = gfx::wallpaper_on(Some(self.display.rect), 240, fh);
         let changed = now.as_ref().map(|p| p.data()) != self.frost.as_ref().map(|p| p.data());
@@ -1594,7 +1605,7 @@ impl Dock {
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
         self.bd_last = self.clock.elapsed().as_secs_f64();
-        let Some(b) = self.backdrop.as_mut() else { return };
+        let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) else { return };
         if frames {
             b.handled(false);
         }
@@ -2069,7 +2080,7 @@ impl Dock {
             };
             let glass_id = self.glass.as_ref().map_or(0, |g| g.data().as_ptr() as usize);
             let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id)
-                && self.backdrop.as_ref().is_none_or(|b| b.region() == region);
+                && self.backdrop.as_ref().filter(|_| self.cfg.live_glass).is_none_or(|b| b.region() == region);
             if !cached {
                 self.behind = None;
             }
@@ -2084,7 +2095,7 @@ impl Dock {
                     self.wall_strip = Some((region, glass_id, strip));
                 }
                 let mut comp = self.wall_strip.as_ref()?.2.clone();
-                if let Some(b) = self.backdrop.as_mut() {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if self.hidden {
                         b.clear();
                     } else {
@@ -2415,7 +2426,7 @@ impl Dock {
                 }
             }
             DockEv::BackdropRecheck => {
-                if let Some(b) = self.backdrop.as_mut() {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if !self.hidden && b.update(b.region()) {
                         self.backdrop_gen += 1;
                         self.wake();
@@ -2427,7 +2438,7 @@ impl Dock {
                 self.backdrop_tick();
             }
             DockEv::BackdropReady => {
-                if let Some(b) = self.backdrop.as_mut() {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if b.take() && !self.hidden {
                         self.backdrop_gen += 1;
                         self.wake();
