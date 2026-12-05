@@ -1,4 +1,4 @@
-# Temporary: does SignPath accept SIGNPATH_API_TOKEN? Prints only its length and HTTP status codes.
+# Temporary: does SignPath accept SIGNPATH_API_TOKEN? Prints only its length, a format yes/no and HTTP status codes.
 name: SignPath token check
 on: workflow_dispatch
 permissions:
@@ -12,7 +12,7 @@ jobs:
           ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: |
           echo "token length: ${#TOKEN}"
-          printf '%s' "$TOKEN" | od -c | tail -2 | head -1 | sed 's/[A-Za-z0-9+/=]/x/g'
+          [[ "$TOKEN" =~ ^[A-Za-z0-9+/=]+$ ]] && echo "format: ok" || echo "format: unexpected characters"
           for u in "https://app.signpath.io/Api/v1/$ORG/SigningRequests" "https://app.signpath.io/API/v1/$ORG/Projects"; do
             echo "$u -> $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$u")"
           done
