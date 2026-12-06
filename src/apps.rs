@@ -188,7 +188,7 @@ impl Apps {
         let q = self.query.trim().to_lowercase();
         self.recent.clear();
         if !q.is_empty() {
-            let mut hits: Vec<(u8, usize)> = self.apps.iter().enumerate().filter_map(|(i, a)| rank(&a.name.to_lowercase(), &q).map(|r| (r, i))).collect();
+            let mut hits: Vec<(u8, usize)> = self.apps.iter().enumerate().filter_map(|(i, a)| rank(&a.name, &q).map(|r| (r, i))).collect();
             hits.sort();
             self.shown = hits.into_iter().map(|h| h.1).collect();
         } else if let Some(c) = self.cat {

@@ -35,18 +35,75 @@ pub(crate) static NOTIFY: AtomicIsize = AtomicIsize::new(0);
 
 pub(crate) const ICON_PX: u32 = 96;
 
-/// How well an app name (lower case) matches a search (lower case): names starting with it first (0), then
-/// names with a word starting with it (1), then anywhere in the name (2).
-pub(crate) fn rank(n: &str, q: &str) -> Option<u8> {
-    if n.starts_with(q) {
-        Some(0)
-    } else if n.split([' ', '-', '.', '_']).any(|w| w.starts_with(q)) {
-        Some(1)
-    } else if n.contains(q) {
-        Some(2)
-    } else {
-        None
+/// How well an app name matches a search (lower case), best first: the name starts with it (0), a word in it
+/// does (1), its initials do ("vsc" for Visual Studio Code, "ps" for PowerShell) (2), it is anywhere in the name
+/// (3), or its letters come in order and close together ("chrme" for Chrome, a typo that drops a letter) (4).
+pub(crate) fn rank(name: &str, q: &str) -> Option<u8> {
+    let n = name.to_lowercase();
+    if q.is_empty() {
+        return None;
     }
+    if n.starts_with(q) {
+        return Some(0);
+    }
+    if n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) {
+        return Some(1);
+    }
+    if q.chars().count() >= 2 && initials(name).starts_with(q) {
+        return Some(2);
+    }
+    if n.contains(q) {
+        return Some(3);
+    }
+    if q.chars().count() >= 3 && subsequence_span(&n, q).is_some_and(|span| span <= q.chars().count() * 2) {
+        return Some(4);
+    }
+    None
+}
+
+/// The first letter of every word, lower case. A word starts after a space or punctuation, at a capital that
+/// follows a small letter (PowerShell), and at a digit that follows a letter.
+pub(crate) fn initials(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev: Option<char> = None;
+    for c in name.chars() {
+        let start = match prev {
+            None => c.is_alphanumeric(),
+            Some(p) => {
+                c.is_alphanumeric()
+                    && (!p.is_alphanumeric() || (c.is_uppercase() && p.is_lowercase()) || (c.is_ascii_digit() && !p.is_ascii_digit()))
+            }
+        };
+        if start {
+            out.extend(c.to_lowercase());
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// How many characters of `n` the letters of `q` span when found in order (the tightest match from each start).
+fn subsequence_span(n: &str, q: &str) -> Option<usize> {
+    let n: Vec<char> = n.chars().collect();
+    let q: Vec<char> = q.chars().collect();
+    let mut best: Option<usize> = None;
+    for start in 0..n.len() {
+        if n[start] != q[0] {
+            continue;
+        }
+        let (mut i, mut j) = (start, 0);
+        while i < n.len() && j < q.len() {
+            if n[i] == q[j] {
+                j += 1;
+            }
+            i += 1;
+        }
+        if j == q.len() {
+            let span = i - start;
+            best = Some(best.map_or(span, |b: usize| b.min(span)));
+        }
+    }
+    best
 }
 
 /// The caret blinks at this half period, as on macOS.
@@ -245,7 +302,7 @@ impl Launchpad {
                 .apps
                 .iter()
                 .enumerate()
-                .filter_map(|(i, a)| rank(&a.name.to_lowercase(), &q).map(|r| (r, i)))
+                .filter_map(|(i, a)| rank(&a.name, &q).map(|r| (r, i)))
                 .collect();
             hits.sort();
             self.shown = hits.into_iter().map(|h| h.1).collect();
@@ -719,6 +776,24 @@ mod tests {
 
         // 3. Click app cell
         assert!(matches!(l.click(ID_APP, 0.0), Cmd::Settings));
+    }
+
+    #[test]
+    fn search_matches_initials_and_near_misses() {
+        assert_eq!(initials("Visual Studio Code"), "vsc");
+        assert_eq!(initials("PowerShell 7"), "ps7");
+        assert_eq!(initials("Microsoft Edge"), "me");
+        assert_eq!(rank("Visual Studio Code", "vsc"), Some(2));
+        assert_eq!(rank("PowerShell", "ps"), Some(2));
+        assert_eq!(rank("Google Chrome", "chrme"), Some(4));
+        assert_eq!(rank("Notepad", "ntpd"), Some(4));
+        // letters spread far apart are no match, and one or two letters never match that loosely
+        assert_eq!(rank("Microsoft Teams Classic", "mtc"), Some(2));
+        assert_eq!(rank("Calculator", "cr"), None);
+        assert_eq!(rank("Windows Security", "wsy"), None);
+        let mut l = pad(&["Visual Studio Code", "Visual Studio Installer", "Code Writer"]);
+        l.set_query("vsc".into());
+        assert_eq!(l.shown.iter().map(|&i| l.apps[i].name.as_str()).collect::<Vec<_>>(), ["Visual Studio Code"]);
     }
 
     #[test]

@@ -9,6 +9,9 @@ Each release on GitHub uses its section from this file as its notes.
 ### Changed
 - Frosted glass is drawn about 3.5 times faster, pixel for pixel the same: the blur under Alt+Tab, Spotlight
   and the other panels, the widgets and the menu shadows (a wide Alt+Tab panel took 32 ms to blur, now 9 ms).
+- App search in Spotlight, Launchpad and the Apps panel also finds apps by their initials ("vsc" for Visual
+  Studio Code, "ps" for PowerShell) and by a near miss with a letter left out ("chrme" for Chrome), after the
+  closer matches. Upper and lower case no longer matter anywhere in the name.
 
 ### Fixed
 - The dock could freeze when the Downloads folder sits on a drive that went away or on a network share: it
