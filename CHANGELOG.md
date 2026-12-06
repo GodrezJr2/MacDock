@@ -16,6 +16,9 @@ Each release on GitHub uses its section from this file as its notes.
   the taskbar.
 - Less work at every dock refresh: each window's app identity is looked up once and then every few seconds, not
   every 0.7 seconds.
+- Memory: the copy of the desktop kept after a wallpaper change (16-28 MB on a big screen) is released after 3
+  seconds, and AI usage forgets logs that fell out of its 7-day window instead of keeping one entry per session
+  for as long as the dock runs.
 
 ## [0.6.3] - 2026-12-06
 

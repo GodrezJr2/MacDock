@@ -225,7 +225,18 @@ fn desktop_shot() -> Option<(IWICBitmapSource, RECT)> {
         }
     }
     let (bmp, r) = render_desktop()?;
-    *cache = Some((std::time::Instant::now(), SendBitmap(bmp.clone()), r));
+    let at = std::time::Instant::now();
+    *cache = Some((at, SendBitmap(bmp.clone()), r));
+    // only the burst of asks after one wallpaper change shares it, so it need not stay (16-28 MB on a big screen)
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        if let Ok(mut c) = DESKTOP_SHOT.lock() {
+            if c.as_ref().is_some_and(|(t, ..)| *t == at) {
+                *c = None;
+            }
+        }
+    });
     Some((bmp.cast().ok()?, r))
 }
 
