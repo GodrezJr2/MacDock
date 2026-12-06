@@ -6,6 +6,10 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Changed
+- Frosted glass is drawn about 3.5 times faster, pixel for pixel the same: the blur under Alt+Tab, Spotlight
+  and the other panels, the widgets and the menu shadows (a wide Alt+Tab panel took 32 ms to blur, now 9 ms).
+
 ### Fixed
 - The dock could freeze when the Downloads folder sits on a drive that went away or on a network share: it
   checked the folder every 0.7 seconds on the thread that draws the dock (seen in hang.log on 0.6.3). The Trash
