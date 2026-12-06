@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
 ### Added
 - Spotlight works out sums as you type (`12*12`, `(4+6)/3`, `2^10`, `15%`, with `x` and `÷` too): Enter copies the
   result. It also finds System Settings pages by English or Indonesian words ("display", "dark mode", "layar",
@@ -367,7 +369,9 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/GodrezJr2/MacDock/compare/v0.6.3...v0.7.0
+[0.6.3]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/GodrezJr2/MacDock/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/GodrezJr2/MacDock/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/GodrezJr2/MacDock/compare/v0.5.4...v0.6.0
