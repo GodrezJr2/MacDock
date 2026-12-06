@@ -6,6 +6,12 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Spotlight works out sums as you type (`12*12`, `(4+6)/3`, `2^10`, `15%`, with `x` and `÷` too): Enter copies the
+  result. It also finds System Settings pages by English or Indonesian words ("display", "dark mode", "layar",
+  "mode gelap", "bluetooth") and lists files and folders you opened lately. Results come in groups (apps,
+  settings, files) ordered by how well each matches, and apps you opened lately come first among equals.
+
 ### Changed
 - Frosted glass is drawn about 3.5 times faster, pixel for pixel the same: the blur under Alt+Tab, Spotlight
   and the other panels, the widgets and the menu shadows (a wide Alt+Tab panel took 32 ms to blur, now 9 ms).

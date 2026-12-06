@@ -1,35 +1,322 @@
 //! Spotlight, as on macOS 26: a Liquid Glass capsule in the upper part of the screen that grows downward
-//! with the results as you type. Apps first (the same list the Apps window shows), then a web search.
-//! Opens from the menu bar's magnifier or Alt+Space.
+//! with the results as you type: a sum worked out, apps (the same list the Apps window shows, the ones opened
+//! lately first), Windows settings pages (English and Indonesian words find them), recently opened files and
+//! folders, then a web search. Opens from the menu bar's magnifier or Alt+Space.
 
-use std::sync::atomic::Ordering;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
+
+use tiny_skia::Pixmap;
 
 use crate::flyout::{white, Cmd, Content, Ui, ACCENT, MARGIN};
 use crate::i18n::t;
-use crate::launchpad::{ease_out, rank, refresh, App, BLINK_MS, CATALOG, NOTIFY, RESULTS_IN_MS};
+use crate::launchpad::{ease_out, notify, rank, refresh, App, BLINK_MS, CATALOG, NOTIFY, RESULTS_IN_MS};
 
 const W: f32 = 660.0;
 const PAD: (f32, f32) = (16.0, 0.0);
 /// the capsule: its height is twice the glass corner radius, so the ends are round
 const BAR: f32 = 52.0;
 const ROW: f32 = 40.0;
-const MAX_APPS: usize = 7;
+/// result rows above the web row
+const MAX_ROWS: usize = 8;
 const LIST_TOP: f32 = BAR + 7.0;
 const LIST_PAD: f32 = 9.0;
-/// the tallest it gets: every app row plus the web row
-const MAX_H: f32 = LIST_TOP + (MAX_APPS + 1) as f32 * ROW + LIST_PAD;
+/// the tallest it gets: every result row plus the web row
+const MAX_H: f32 = LIST_TOP + (MAX_ROWS + 1) as f32 * ROW + LIST_PAD;
 /// where the capsule's top sits, as a fraction of the screen height (macOS keeps it above the middle)
 const TOP: f32 = 0.22;
 
 const ID_FIELD: u32 = 1;
 const ID_ROW: u32 = 10;
 
+/// A row under the field.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit {
+    /// the query is a sum: its result
+    Calc,
+    App(usize),
+    Setting(usize),
+    File(usize),
+    Web,
+}
+
+/// A Windows settings page: its name (English, shown through `t`), its ms-settings: address, and more words
+/// that find it (English and Indonesian, lower case).
+struct Page {
+    name: &'static str,
+    uri: &'static str,
+    words: &'static str,
+}
+
+const PAGES: &[Page] = &[
+    Page { name: "Wi-Fi", uri: "ms-settings:network-wifi", words: "wifi wireless internet jaringan nirkabel" },
+    Page { name: "Bluetooth & devices", uri: "ms-settings:bluetooth", words: "bluetooth devices perangkat headset earbuds" },
+    Page { name: "Network & internet", uri: "ms-settings:network-status", words: "network internet jaringan ethernet lan" },
+    Page { name: "VPN", uri: "ms-settings:network-vpn", words: "vpn" },
+    Page { name: "Mobile hotspot", uri: "ms-settings:network-mobilehotspot", words: "hotspot tethering" },
+    Page { name: "Airplane mode", uri: "ms-settings:network-airplanemode", words: "airplane flight pesawat" },
+    Page { name: "Proxy", uri: "ms-settings:network-proxy", words: "proxy" },
+    Page { name: "Display", uri: "ms-settings:display", words: "display screen monitor resolution brightness scale layar resolusi kecerahan skala" },
+    Page { name: "Night light", uri: "ms-settings:nightlight", words: "night light blue cahaya malam" },
+    Page { name: "Graphics", uri: "ms-settings:display-advancedgraphics", words: "graphics gpu grafis" },
+    Page { name: "Sound", uri: "ms-settings:sound", words: "sound audio volume speaker microphone suara" },
+    Page { name: "Volume mixer", uri: "ms-settings:apps-volume", words: "volume mixer" },
+    Page { name: "Notifications", uri: "ms-settings:notifications", words: "notifications notifikasi pemberitahuan focus fokus" },
+    Page { name: "Power & battery", uri: "ms-settings:powersleep", words: "power battery sleep energy daya baterai tidur hemat" },
+    Page { name: "Storage", uri: "ms-settings:storagesense", words: "storage disk space penyimpanan ruang" },
+    Page { name: "Multitasking", uri: "ms-settings:multitasking", words: "multitasking snap multitugas" },
+    Page { name: "Clipboard", uri: "ms-settings:clipboard", words: "clipboard papan klip" },
+    Page { name: "Remote Desktop", uri: "ms-settings:remotedesktop", words: "remote rdp jarak jauh" },
+    Page { name: "Activation", uri: "ms-settings:activation", words: "activation license aktivasi lisensi" },
+    Page { name: "Recovery", uri: "ms-settings:recovery", words: "recovery reset pemulihan" },
+    Page { name: "Troubleshoot", uri: "ms-settings:troubleshoot", words: "troubleshoot fix masalah" },
+    Page { name: "About", uri: "ms-settings:about", words: "about specs pc name tentang spesifikasi" },
+    Page { name: "Personalization", uri: "ms-settings:personalization", words: "personalization personalisasi tampilan" },
+    Page { name: "Background", uri: "ms-settings:personalization-background", words: "background wallpaper latar" },
+    Page { name: "Colors", uri: "ms-settings:colors", words: "colors dark mode light accent warna gelap terang" },
+    Page { name: "Themes", uri: "ms-settings:themes", words: "themes tema" },
+    Page { name: "Lock screen", uri: "ms-settings:lockscreen", words: "lock screen kunci" },
+    Page { name: "Taskbar", uri: "ms-settings:taskbar", words: "taskbar bilah tugas" },
+    Page { name: "Fonts", uri: "ms-settings:fonts", words: "fonts huruf" },
+    Page { name: "Installed apps", uri: "ms-settings:appsfeatures", words: "apps uninstall programs aplikasi hapus copot" },
+    Page { name: "Default apps", uri: "ms-settings:defaultapps", words: "default apps browser bawaan" },
+    Page { name: "Startup apps", uri: "ms-settings:startupapps", words: "startup boot login" },
+    Page { name: "Optional features", uri: "ms-settings:optionalfeatures", words: "optional features fitur" },
+    Page { name: "Your info", uri: "ms-settings:yourinfo", words: "account profile akun" },
+    Page { name: "Sign-in options", uri: "ms-settings:signinoptions", words: "sign password pin hello fingerprint sandi masuk" },
+    Page { name: "Date & time", uri: "ms-settings:dateandtime", words: "date time clock timezone tanggal waktu jam zona" },
+    Page { name: "Language & region", uri: "ms-settings:regionlanguage", words: "language region bahasa wilayah" },
+    Page { name: "Keyboard", uri: "ms-settings:keyboard", words: "keyboard typing papan ketik" },
+    Page { name: "Mouse", uri: "ms-settings:mousetouchpad", words: "mouse cursor pointer kursor" },
+    Page { name: "Touchpad", uri: "ms-settings:devices-touchpad", words: "touchpad trackpad gestures gestur" },
+    Page { name: "Printers & scanners", uri: "ms-settings:printers", words: "printers scanners printer pemindai cetak" },
+    Page { name: "Game Mode", uri: "ms-settings:gaming-gamemode", words: "game gaming permainan" },
+    Page { name: "Accessibility", uri: "ms-settings:easeofaccess", words: "accessibility aksesibilitas" },
+    Page { name: "Text size", uri: "ms-settings:easeofaccess-display", words: "text size font ukuran teks" },
+    Page { name: "Privacy & security", uri: "ms-settings:privacy", words: "privacy security privasi keamanan" },
+    Page { name: "Camera", uri: "ms-settings:privacy-webcam", words: "camera webcam kamera" },
+    Page { name: "Microphone", uri: "ms-settings:privacy-microphone", words: "microphone mic mikrofon" },
+    Page { name: "Location", uri: "ms-settings:privacy-location", words: "location gps lokasi" },
+    Page { name: "Windows Update", uri: "ms-settings:windowsupdate", words: "update upgrade pembaruan" },
+];
+
+/// A file or folder from the Recent list Windows keeps (%APPDATA%\Microsoft\Windows\Recent).
+#[derive(Clone)]
+pub(crate) struct Recent {
+    /// as Windows names it: "report.docx", "Downloads"
+    name: String,
+    /// the .lnk in the Recent folder, which opening goes through
+    link: String,
+    folder: bool,
+}
+
+static RECENT: Mutex<Vec<Recent>> = Mutex::new(Vec::new());
+static RECENT_LOADING: AtomicBool = AtomicBool::new(false);
+/// file icons by link (None: not found, or still being looked up)
+static FILE_ICONS: LazyLock<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> = LazyLock::new(Default::default);
+static ICONS_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// A name with a short extension reads as a file ("report.docx"), one without as a folder ("Downloads").
+fn looks_like_file(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Reads the Recent folder on a worker, newest first, and tells the open panel.
+fn load_recent() {
+    if RECENT_LOADING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let ok = std::thread::Builder::new().name("recent".into()).spawn(|| {
+        let dir = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join(r"Microsoft\Windows\Recent"));
+        let mut list: Vec<(std::time::SystemTime, Recent)> = dir
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                            return None;
+                        }
+                        let when = e.metadata().ok()?.modified().ok()?;
+                        let name = p.file_stem()?.to_string_lossy().into_owned();
+                        Some((when, Recent { folder: !looks_like_file(&name), name, link: p.to_string_lossy().into_owned() }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.0.cmp(&a.0));
+        list.truncate(300);
+        *RECENT.lock().unwrap_or_else(|e| e.into_inner()) = list.into_iter().map(|r| r.1).collect();
+        RECENT_LOADING.store(false, Ordering::Release);
+        notify();
+    });
+    if ok.is_err() {
+        RECENT_LOADING.store(false, Ordering::Release);
+    }
+}
+
+/// Looks up the icons of these links' targets on a worker (the target's own icon, without the shortcut arrow),
+/// then tells the open panel. Links already looked up are skipped.
+fn want_icons(links: Vec<String>) {
+    let todo: Vec<String> = {
+        let mut m = FILE_ICONS.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 200 {
+            m.clear();
+        }
+        links.into_iter().filter(|l| !m.contains_key(l)).collect()
+    };
+    if todo.is_empty() || ICONS_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let ok = std::thread::Builder::new().name("recent icons".into()).spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        for link in todo {
+            let target = crate::shell::link_target(&link).unwrap_or_else(|| link.clone());
+            let pm = crate::shell::icon(&target, 64).map(Arc::new);
+            FILE_ICONS.lock().unwrap_or_else(|e| e.into_inner()).insert(link, pm);
+        }
+        ICONS_BUSY.store(false, Ordering::Release);
+        notify();
+    });
+    if ok.is_err() {
+        ICONS_BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn file_icon(link: &str) -> Option<Arc<Pixmap>> {
+    FILE_ICONS.lock().ok()?.get(link).cloned().flatten()
+}
+
+// ------------------------------------------------------------------ calculator
+
+/// The query worked out as a sum: numbers, + - * / (x and × and ÷ too), ^, postfix %, brackets. None unless it
+/// is one, with at least one operation in it (a bare number is not a sum).
+pub(crate) fn calc(q: &str) -> Option<f64> {
+    let q = q.trim().trim_start_matches('=');
+    let mut p = Calc { s: q.chars().filter(|c| !c.is_whitespace()).collect(), i: 0, ops: 0 };
+    if p.s.is_empty() || !p.s.iter().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let v = p.sum()?;
+    (p.i == p.s.len() && p.ops > 0 && v.is_finite()).then_some(v)
+}
+
+struct Calc {
+    s: Vec<char>,
+    i: usize,
+    ops: usize,
+}
+
+impl Calc {
+    fn peek(&self) -> Option<char> {
+        self.s.get(self.i).copied()
+    }
+
+    fn sum(&mut self) -> Option<f64> {
+        let mut v = self.product()?;
+        while let Some(c @ ('+' | '-')) = self.peek() {
+            self.i += 1;
+            self.ops += 1;
+            let r = self.product()?;
+            v = if c == '+' { v + r } else { v - r };
+        }
+        Some(v)
+    }
+
+    fn product(&mut self) -> Option<f64> {
+        let mut v = self.power()?;
+        while let Some(c @ ('*' | '/' | 'x' | 'X' | '×' | '÷')) = self.peek() {
+            self.i += 1;
+            self.ops += 1;
+            let r = self.power()?;
+            v = if matches!(c, '/' | '÷') { v / r } else { v * r };
+        }
+        Some(v)
+    }
+
+    fn power(&mut self) -> Option<f64> {
+        let base = self.unary()?;
+        if self.peek() == Some('^') {
+            self.i += 1;
+            self.ops += 1;
+            let e = self.power()?; // right to left: 2^3^2 = 2^9
+            return Some(base.powf(e));
+        }
+        Some(base)
+    }
+
+    fn unary(&mut self) -> Option<f64> {
+        match self.peek()? {
+            '-' => {
+                self.i += 1;
+                Some(-self.unary()?)
+            }
+            '+' => {
+                self.i += 1;
+                self.unary()
+            }
+            _ => self.percent(),
+        }
+    }
+
+    fn percent(&mut self) -> Option<f64> {
+        let mut v = self.atom()?;
+        while self.peek() == Some('%') {
+            self.i += 1;
+            self.ops += 1;
+            v /= 100.0;
+        }
+        Some(v)
+    }
+
+    fn atom(&mut self) -> Option<f64> {
+        if self.peek()? == '(' {
+            self.i += 1;
+            let v = self.sum()?;
+            if self.peek() == Some(')') {
+                self.i += 1;
+            } else if self.i < self.s.len() {
+                return None;
+            } // an unclosed bracket at the end is fine while typing
+            return Some(v);
+        }
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '.') {
+            self.i += 1;
+        }
+        if self.i == start {
+            return None;
+        }
+        self.s[start..self.i].iter().collect::<String>().parse().ok()
+    }
+}
+
+/// A result as it is shown and copied: plain digits, at most 10 decimals, no trailing zeros.
+pub(crate) fn format_number(v: f64) -> String {
+    if v != 0.0 && (v.abs() >= 1e15 || v.abs() < 1e-9) {
+        return format!("{v:e}");
+    }
+    let s = format!("{v:.10}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+// ------------------------------------------------------------------ the panel
+
 pub struct Spotlight {
     apps: Vec<App>,
+    recent: Vec<Recent>,
+    /// apps opened from here or the Apps window, newest first (their specs)
+    used: Vec<String>,
     query: String,
-    /// the apps matching, best first (indexes into `apps`)
-    hits: Vec<usize>,
+    /// the rows under the field, top first (the web row last)
+    hits: Vec<Hit>,
+    /// the query worked out, when it is a sum
+    sum: Option<String>,
     sel: usize,
     /// the content height on screen, easing to `want_h()`
     h: f32,
@@ -52,38 +339,110 @@ fn encode(q: &str) -> String {
     out
 }
 
+/// How well a settings page matches: as an app name would (its English or shown name), or 1 when each word of
+/// the search starts one of its words ("dark mode", "layar").
+fn page_rank(p: &Page, q: &str) -> Option<u8> {
+    let by_name = [rank(p.name, q), rank(t(p.name), q)].into_iter().flatten().min().filter(|&r| r <= 3);
+    let by_word = (q.chars().count() >= 2 && q.split_whitespace().all(|qw| p.words.split(' ').any(|w| w.starts_with(qw)))).then_some(1);
+    [by_name, by_word].into_iter().flatten().min()
+}
+
 impl Spotlight {
     pub fn new(motion: bool) -> Spotlight {
         let mut s = Spotlight::empty(Vec::new(), motion);
+        s.used = crate::apps::load_recents();
         s.pick_up();
         refresh();
+        load_recent();
         s
     }
 
     fn empty(apps: Vec<App>, motion: bool) -> Spotlight {
-        Spotlight { apps, query: String::new(), hits: Vec::new(), sel: 0, h: BAR, blink: Instant::now(), changed: None, last_tick: None, motion }
+        Spotlight {
+            apps,
+            recent: Vec::new(),
+            used: Vec::new(),
+            query: String::new(),
+            hits: Vec::new(),
+            sum: None,
+            sel: 0,
+            h: BAR,
+            blink: Instant::now(),
+            changed: None,
+            last_tick: None,
+            motion,
+        }
     }
 
     fn pick_up(&mut self) {
         self.apps = CATALOG.lock().map(|c| c.clone()).unwrap_or_default();
+        self.recent = RECENT.lock().map(|r| r.clone()).unwrap_or_default();
         self.filter();
     }
 
     fn filter(&mut self) {
         let q = self.query.trim().to_lowercase();
+        let keep = self.hits.get(self.sel).copied();
         self.hits.clear();
-        if !q.is_empty() {
-            let mut hits: Vec<(u8, usize, usize)> =
-                self.apps.iter().enumerate().filter_map(|(i, a)| rank(&a.name.to_lowercase(), &q).map(|r| (r, a.name.len(), i))).collect();
-            hits.sort();
-            self.hits = hits.into_iter().map(|h| h.2).take(MAX_APPS).collect();
+        self.sum = None;
+        if q.is_empty() {
+            self.sel = 0;
+            return;
         }
-        self.sel = self.sel.min(self.rows().saturating_sub(1));
+        self.sum = calc(&q).map(format_number);
+        let used = |spec: &str| self.used.iter().position(|u| u == spec).unwrap_or(usize::MAX);
+        let mut apps: Vec<(u8, usize, usize, usize)> = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| rank(&a.name, &q).map(|r| (r, used(&a.spec), a.name.len(), i)))
+            .collect();
+        apps.sort();
+        let mut pages: Vec<(u8, usize, usize)> =
+            PAGES.iter().enumerate().filter_map(|(i, p)| page_rank(p, &q).map(|r| (r, t(p.name).len(), i))).collect();
+        pages.sort();
+        // files: newest first among equals; a loose in-order match would be noise here
+        let mut files: Vec<(u8, usize)> =
+            self.recent.iter().enumerate().filter_map(|(i, f)| rank(&f.name, &q).filter(|&r| r <= 3).map(|r| (r, i))).collect();
+        files.sort();
+
+        // groups in the order of their best match (apps first on a tie), each sure of a few rows, the rest
+        // shared out in that order
+        let mut groups: Vec<(u8, usize, Vec<Hit>)> = vec![
+            (apps.first().map_or(u8::MAX, |a| a.0), 5, apps.iter().map(|a| Hit::App(a.3)).collect()),
+            (pages.first().map_or(u8::MAX, |p| p.0), 2, pages.iter().map(|p| Hit::Setting(p.2)).collect()),
+            (files.first().map_or(u8::MAX, |f| f.0), 2, files.iter().map(|f| Hit::File(f.1)).collect()),
+        ];
+        groups.sort_by_key(|g| g.0);
+        let mut left = MAX_ROWS - usize::from(self.sum.is_some());
+        let mut take = [0usize; 3];
+        for (gi, g) in groups.iter().enumerate() {
+            take[gi] = g.2.len().min(g.1).min(left);
+            left -= take[gi];
+        }
+        for (gi, g) in groups.iter().enumerate() {
+            let more = (g.2.len() - take[gi]).min(left);
+            take[gi] += more;
+            left -= more;
+        }
+        if self.sum.is_some() {
+            self.hits.push(Hit::Calc);
+        }
+        for (gi, g) in groups.iter().enumerate() {
+            self.hits.extend(g.2.iter().take(take[gi]));
+        }
+        self.hits.push(Hit::Web);
+        let links: Vec<String> = self.hits.iter().filter_map(|h| if let Hit::File(i) = h { Some(self.recent[*i].link.clone()) } else { None }).collect();
+        if !links.is_empty() {
+            want_icons(links);
+        }
+        // new data under the same query keeps the row the user is on
+        self.sel = keep.and_then(|k| self.hits.iter().position(|&h| h == k)).unwrap_or(0).min(self.rows().saturating_sub(1));
     }
 
-    /// Rows under the field: the apps, then the web search (none while the field is empty).
+    /// Rows under the field (none while the field is empty).
     fn rows(&self) -> usize {
-        if self.query.trim().is_empty() { 0 } else { self.hits.len() + 1 }
+        self.hits.len()
     }
 
     fn want_h(&self) -> f32 {
@@ -95,6 +454,7 @@ impl Spotlight {
 
     fn set_query(&mut self, q: String) {
         self.query = q;
+        self.hits.clear();
         self.sel = 0;
         self.blink = Instant::now();
         self.filter();
@@ -107,7 +467,8 @@ impl Spotlight {
 
     fn open(&self, row: usize) -> Cmd {
         match self.hits.get(row) {
-            Some(&ai) => {
+            Some(Hit::Calc) => self.sum.clone().map_or(Cmd::None, Cmd::Copy),
+            Some(&Hit::App(ai)) => {
                 let spec = self.apps[ai].spec.clone();
                 if spec == "macdock:settings" {
                     return Cmd::Settings;
@@ -115,9 +476,9 @@ impl Spotlight {
                 crate::apps::remember(&spec);
                 Cmd::Launch(spec)
             }
-            None if row == self.hits.len() && !self.query.trim().is_empty() => {
-                Cmd::Launch(format!("https://www.google.com/search?q={}", encode(self.query.trim())))
-            }
+            Some(&Hit::Setting(pi)) => Cmd::Launch(PAGES[pi].uri.to_string()),
+            Some(&Hit::File(fi)) => Cmd::Launch(self.recent[fi].link.clone()),
+            Some(Hit::Web) => Cmd::Launch(format!("https://www.google.com/search?q={}", encode(self.query.trim()))),
             None => Cmd::None,
         }
     }
@@ -157,11 +518,11 @@ impl Spotlight {
         };
         let view = self.h - BAR;
         let (hits, sel, q) = (self.hits.clone(), self.sel, self.query.trim().to_string());
-        let apps = &self.apps;
+        let (apps, recent, sum) = (&self.apps, &self.recent, self.sum.as_deref().unwrap_or(""));
         ui.layer(-PAD.0, BAR, cw + 2.0 * PAD.0, view, 1.0, 1.0, [0.0, 0.0, 0.0, 0.0], |ui| {
             ui.line(0.0, BAR + 0.5, cw, BAR + 0.5, 1.0, white(0x1F));
             let rise = (1.0 - a) * 6.0;
-            for r in 0..n {
+            for (r, hit) in hits.iter().enumerate() {
                 let y = LIST_TOP + r as f32 * ROW + rise;
                 let id = ID_ROW + r as u32;
                 let hov = ui.hit(id, -8.0, y, cw + 16.0, ROW);
@@ -173,8 +534,17 @@ impl Spotlight {
                 }
                 let ty = y + ROW / 2.0;
                 let fade = |c: u8| (c as f32 * a) as u8;
-                let (name, kind) = match hits.get(r) {
-                    Some(&ai) => {
+                // a square tile in place of an icon, with a symbol on it (settings, the sum)
+                let tile = |ui: &mut Ui, g: char, bg: (u8, u8, u8, u8)| {
+                    ui.fill(0.0, ty - 14.0, 28.0, 28.0, 7.0, (bg.0, bg.1, bg.2, fade(bg.3)));
+                    ui.glyph(14.0, ty, g, 15.0, white(fade(0xF5)));
+                };
+                let (name, kind): (String, &str) = match *hit {
+                    Hit::Calc => {
+                        tile(ui, '\u{E8EF}', (0xFF, 0x9F, 0x0A, 0xFF));
+                        (format!("= {sum}"), t("Calculator"))
+                    }
+                    Hit::App(ai) => {
                         let app = &apps[ai];
                         match &app.icon {
                             Some(img) => ui.image(img, 0.0, ty - 14.0, 28.0, 28.0),
@@ -182,13 +552,25 @@ impl Spotlight {
                         }
                         (app.name.clone(), t("Application"))
                     }
-                    None => {
+                    Hit::Setting(pi) => {
+                        tile(ui, '\u{E713}', (0x8E, 0x8E, 0x93, 0xFF));
+                        (t(PAGES[pi].name).to_string(), t("System Settings"))
+                    }
+                    Hit::File(fi) => {
+                        let f = &recent[fi];
+                        match file_icon(&f.link) {
+                            Some(img) => ui.image(&img, 0.0, ty - 14.0, 28.0, 28.0),
+                            None => ui.glyph(14.0, ty, if f.folder { '\u{E8B7}' } else { '\u{E8A5}' }, 18.0, white(fade(0xE0))),
+                        }
+                        (f.name.clone(), if f.folder { t("Folder") } else { t("Document") })
+                    }
+                    Hit::Web => {
                         ui.glyph(14.0, ty, '\u{E774}', 17.0, white(fade(0xE0)));
                         (format!("{} \u{201C}{q}\u{201D}", t("Search the Web for")), "")
                     }
                 };
                 let kw = if kind.is_empty() { 0.0 } else { ui.text_w(kind, 12.0, 400) + 12.0 };
-                ui.text_mid(40.0, ty, &name, 14.5, if on { 500 } else { 400 }, white(fade(0xF5)), cw - 48.0 - kw);
+                ui.text_mid(40.0, ty, &name, 14.5, if on || *hit == Hit::Calc { 500 } else { 400 }, white(fade(0xF5)), cw - 48.0 - kw);
                 if !kind.is_empty() {
                     ui.text_mid(cw - kw + 4.0, ty, kind, 12.0, 400, white(fade(if on { 0xE0 } else { 0x8C })), 0.0);
                 }
@@ -274,14 +656,14 @@ impl Content for Spotlight {
 
     fn right_click(&mut self, id: u32) -> Cmd {
         match id.checked_sub(ID_ROW).and_then(|r| self.hits.get(r as usize)) {
-            Some(&ai) => {
+            Some(&Hit::App(ai)) => {
                 if self.apps[ai].spec == "macdock:settings" {
                     Cmd::Settings
                 } else {
                     Cmd::Pin(self.apps[ai].spec.clone())
                 }
             }
-            None => Cmd::None,
+            _ => Cmd::None,
         }
     }
 
@@ -334,16 +716,24 @@ mod tests {
         s
     }
 
+    fn typed(s: &mut Spotlight, q: &str) {
+        s.set_query(String::new());
+        for c in q.chars() {
+            s.char(c);
+        }
+    }
+
+    fn app_names(s: &Spotlight) -> Vec<&str> {
+        s.hits.iter().filter_map(|h| if let Hit::App(i) = h { Some(s.apps[*i].name.as_str()) } else { None }).collect()
+    }
+
     #[test]
     fn results_rank_and_end_with_the_web() {
         let mut s = spot(&["Visual Studio Code", "Code Writer", "Calculator", "Chrome"]);
         assert_eq!(s.rows(), 0);
         assert_eq!(s.want_h(), BAR);
-        for c in "code".chars() {
-            s.char(c);
-        }
-        let names: Vec<&str> = s.hits.iter().map(|&i| s.apps[i].name.as_str()).collect();
-        assert_eq!(names, ["Code Writer", "Visual Studio Code"]);
+        typed(&mut s, "code");
+        assert_eq!(app_names(&s), ["Code Writer", "Visual Studio Code"]);
         assert_eq!(s.rows(), 3);
         assert_eq!(s.h, s.want_h()); // no motion: it jumps
         s.key(0x26); // up from the first wraps to the web row
@@ -357,7 +747,85 @@ mod tests {
         assert_eq!(encode("a b&c"), "a+b%26c");
     }
 
-    /// Spotlight with a search typed, on the real app list: target/spotlight.png
+    #[test]
+    fn apps_opened_lately_come_first_among_equals() {
+        let mut s = spot(&["Calendar", "Calculator", "Camera"]);
+        s.used = vec!["shell:AppsFolder\\Camera".into()];
+        typed(&mut s, "ca");
+        assert_eq!(app_names(&s), ["Camera", "Calendar", "Calculator"]);
+    }
+
+    #[test]
+    fn sums_are_worked_out_and_copied() {
+        assert_eq!(calc("2+3*4"), Some(14.0));
+        assert_eq!(calc("(1+2) * 3"), Some(9.0));
+        assert_eq!(calc("2^3^2"), Some(512.0));
+        assert_eq!(calc("200*10%"), Some(20.0));
+        assert_eq!(calc("3x4"), Some(12.0));
+        assert_eq!(calc("10 / 4"), Some(2.5));
+        assert_eq!(calc("-2+5"), Some(3.0));
+        assert_eq!(calc("(2+3"), Some(5.0)); // still typing
+        assert_eq!(calc("=7-10"), Some(-3.0));
+        for not in ["12", "-5", "abc", "1/0", "2+", "c++", "1..2+1", "", "()"] {
+            assert_eq!(calc(not), None, "{not:?}");
+        }
+        assert_eq!(format_number(14.0), "14");
+        assert_eq!(format_number(2.5), "2.5");
+        assert_eq!(format_number(1.0 / 3.0), "0.3333333333");
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(1e20), "1e20");
+
+        let mut s = spot(&["Calculator"]);
+        typed(&mut s, "12*12");
+        assert_eq!(s.hits.first(), Some(&Hit::Calc));
+        match s.char('\r') {
+            Cmd::Copy(v) => assert_eq!(v, "144"),
+            _ => panic!("enter on the sum should copy it"),
+        }
+    }
+
+    #[test]
+    fn settings_pages_answer_to_english_and_indonesian_words() {
+        let mut s = spot(&["Bluetooth LE Explorer"]);
+        let page = |s: &Spotlight| s.hits.iter().find_map(|h| if let Hit::Setting(i) = h { Some(PAGES[*i].uri) } else { None });
+        typed(&mut s, "layar");
+        assert_eq!(page(&s), Some("ms-settings:display"));
+        typed(&mut s, "dark mode");
+        assert_eq!(page(&s), Some("ms-settings:colors"));
+        typed(&mut s, "mode gelap");
+        assert_eq!(page(&s), Some("ms-settings:colors"));
+        typed(&mut s, "wallpaper");
+        assert_eq!(page(&s), Some("ms-settings:personalization-background"));
+        // an app that starts with the search goes above a page found by one of its words
+        typed(&mut s, "bluetooth");
+        assert_eq!(s.hits[0], Hit::App(0));
+        assert_eq!(page(&s), Some("ms-settings:bluetooth"));
+        match s.open(s.hits.iter().position(|h| matches!(h, Hit::Setting(_))).unwrap()) {
+            Cmd::Launch(u) => assert_eq!(u, "ms-settings:bluetooth"),
+            _ => panic!("a page opens its ms-settings: address"),
+        }
+    }
+
+    #[test]
+    fn recent_files_are_found_and_rows_are_shared_out() {
+        let mut s = spot(&["Report Builder", "Remote Desktop Connection", "Registry Editor", "Reader", "Recorder", "Resource Monitor"]);
+        s.recent = ["report.docx", "Reports", "notes.txt", "rent.xlsx"]
+            .iter()
+            .map(|n| Recent { name: n.to_string(), link: format!("C:\\Recent\\{n}.lnk"), folder: !looks_like_file(n) })
+            .collect();
+        typed(&mut s, "re");
+        assert_eq!(s.rows(), MAX_ROWS + 1, "full, plus the web row");
+        let files: Vec<&str> = s.hits.iter().filter_map(|h| if let Hit::File(i) = h { Some(s.recent[*i].name.as_str()) } else { None }).collect();
+        assert!(!files.is_empty() && files[0] == "report.docx", "{files:?}");
+        assert_eq!(app_names(&s).len(), 5);
+        assert_eq!(s.hits.iter().filter(|h| matches!(h, Hit::Setting(_))).count(), 2);
+        assert!(s.recent[1].folder && !s.recent[0].folder);
+        typed(&mut s, "notes");
+        assert!(matches!(s.open(0), Cmd::Launch(l) if l == "C:\\Recent\\notes.txt.lnk"));
+        assert!(looks_like_file("a.tar") && !looks_like_file("Downloads") && !looks_like_file(".git") && !looks_like_file("v1.longext"));
+    }
+
+    /// Spotlight with a search typed, on the real app list: target/spotlight.png (and spotlight_calc.png)
     #[test]
     #[ignore]
     fn spotlight_snapshot() {
@@ -366,14 +834,15 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         crate::launchpad::load_now();
-        let mut s = Spotlight::empty(Vec::new(), false);
-        s.pick_up();
-        for c in "co".chars() {
-            s.char(c);
+        for (q, file) in [("co", "spotlight"), ("12*12", "spotlight_calc"), ("display", "spotlight_settings")] {
+            let mut s = Spotlight::empty(Vec::new(), false);
+            s.pick_up();
+            s.recent = vec![Recent { name: "contract.pdf".into(), link: "C:\\x.lnk".into(), folder: false }, Recent { name: "Code".into(), link: "C:\\y.lnk".into(), folder: true }];
+            typed(&mut s, q);
+            s.blink = Instant::now();
+            let (w, h, px) = crate::flyout::snapshot_glass(&mut s, 1.25);
+            let path = format!(r"{}\target\{file}.png", env!("CARGO_MANIFEST_DIR"));
+            assert!(crate::gfx::save_png(&path, w, h, &px));
         }
-        s.blink = Instant::now();
-        let (w, h, px) = crate::flyout::snapshot_glass(&mut s, 1.25);
-        let path = format!(r"{}\target\spotlight.png", env!("CARGO_MANIFEST_DIR"));
-        assert!(crate::gfx::save_png(&path, w, h, &px));
     }
 }

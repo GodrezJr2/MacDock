@@ -579,6 +579,9 @@ impl App {
                     match cmd {
                         flyout::Cmd::Launch(t) => shell::launch(&t),
                         flyout::Cmd::Pin(t) => self.dock.pin(&t),
+                        flyout::Cmd::Copy(s) => {
+                            shell::copy_text(&s);
+                        }
                         flyout::Cmd::Settings => self.open_settings(),
                         flyout::Cmd::OpenWifi => {
                             if let Some((_, r)) = self.bar.as_ref().and_then(|b| b.extra_span(menubar::Extra::Wifi)) {

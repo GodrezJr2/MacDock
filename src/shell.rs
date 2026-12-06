@@ -498,6 +498,33 @@ pub fn restore(h: HWND) {
     }
 }
 
+/// Puts text on the clipboard; false when the clipboard is busy.
+pub fn copy_text(s: &str) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let w: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2).ok().is_some_and(|h| {
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+            let _ = GlobalUnlock(h);
+            // the clipboard owns the memory from here; on failure it is a few bytes left behind
+            SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0)).is_ok()
+        });
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 /// Raises a window without waiting on its app (BringWindowToTop would, and blocks on a hung one).
 fn raise(h: HWND) {
     unsafe {

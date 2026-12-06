@@ -116,7 +116,7 @@ pub(crate) fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-fn notify() {
+pub(crate) fn notify() {
     let h = NOTIFY.load(Ordering::Relaxed);
     if h != 0 {
         unsafe {
