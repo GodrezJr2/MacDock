@@ -514,21 +514,39 @@ pub fn window_picture(h: HWND) -> Option<Pixmap> {
     grab_window(h, window_rect(h)?)
 }
 
-/// grab_window for several windows at once, one thread each (~12-22 ms apiece). Those that fail are left out.
+/// grab_window for several windows at once, one thread each (~12-22 ms apiece). Those that fail are left out, and
+/// so are those of a hung app or that take longer than GRAB_WAIT: PrintWindow waits for the app to paint, and this
+/// runs on the UI thread when a window is minimized from the dock.
 fn grab_windows(hs: &[isize]) -> Vec<(isize, Pixmap, R)> {
-    std::thread::scope(|s| {
-        let jobs: Vec<_> = hs
-            .iter()
-            .map(|&k| {
-                s.spawn(move || {
-                    let r = window_rect(hwnd_of(k))?;
-                    let img = grab_window(hwnd_of(k), r)?;
-                    Some((k, img, R { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }))
-                })
-            })
-            .collect();
-        jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
-    })
+    const GRAB_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut n = 0;
+    for &k in hs {
+        if unsafe { IsHungAppWindow(hwnd_of(k)) }.as_bool() {
+            continue;
+        }
+        n += 1;
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let got = window_rect(hwnd_of(k)).and_then(|r| {
+                let img = grab_window(hwnd_of(k), r)?;
+                Some((k, img, R { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }))
+            });
+            let _ = tx.send(got);
+        });
+    }
+    drop(tx);
+    let end = std::time::Instant::now() + GRAB_WAIT;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        match rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Some(g)) => out.push(g),
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    out.sort_by_key(|g| hs.iter().position(|&k| k == g.0));
+    out
 }
 
 /// `wins` sorted by z-order, front first; any not found among the top-level windows go last.

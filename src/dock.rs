@@ -447,6 +447,11 @@ pub struct Dock {
     snow: crate::dock_snow::Pile,
     /// the device list generation and icon px the batteries tile was last drawn for
     batt_drawn: (u64, u32),
+    /// The Trash and Downloads tiles as the shell worker last resolved them (see shell_tiles), and its generation.
+    tiles_seen: u64,
+    dl_dir: Option<String>,
+    dl_icon: Option<Rc<Pixmap>>,
+    trash_icon: Option<Rc<Pixmap>>,
 }
 
 impl Dock {
@@ -482,7 +487,7 @@ impl Dock {
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
-            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0),
+            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
         }
     }
 
@@ -732,10 +737,9 @@ impl Dock {
         let px = self.icon_px();
         for i in 0..self.items.len() {
             let it = &self.items[i];
-            let icon = if it.trash {
-                shell::icon(TRASH, px).map(Rc::new)
-            } else if it.stack {
-                downloads_dir().and_then(|d| shell::icon(&d, px)).map(Rc::new)
+            // Trash and Downloads keep their old icons until the shell worker sends ones at the new size
+            let icon = if it.trash || it.stack {
+                it.icon.clone()
             } else if it.batteries {
                 let (devs, gen) = crate::wireless::devices();
                 self.batt_drawn = (gen, px);
@@ -1015,20 +1019,27 @@ impl Dock {
         let pos = |k: &str| old_order.iter().position(|o| o == k).unwrap_or(usize::MAX);
         next[pinned_n..].sort_by_key(|i| pos(&i.key));
 
+        // Trash (empty ↔ full) and the Downloads folder come from a worker, re-read every ~30 s
+        let configured = if self.cfg.downloads_stack { self.cfg.extra_str("DownloadsFolder") } else { None };
+        let fresh = shell_tiles(configured, self.icon_px(), Duration::from_secs(28), self.tiles_seen, initial);
+        let tiles_new = fresh.is_some();
+        if let Some(t) = fresh {
+            self.tiles_seen = t.gen;
+            self.dl_dir = t.downloads;
+            self.dl_icon = t.downloads_icon.map(Rc::new);
+            self.trash_icon = t.trash_icon.map(Rc::new);
+            self.wake();
+        }
         let mut trash = old.remove("trash").unwrap_or_else(|| {
-            let mut t = Item::new("trash".into(), "Recycle Bin".into(), shell::icon(TRASH, self.icon_px()).map(Rc::new), 1.0);
+            let mut t = Item::new("trash".into(), "Recycle Bin".into(), self.trash_icon.clone(), 1.0);
             t.trash = true;
             t.launch = Some(TRASH.into());
             t
         });
-        self.refreshes += 1;
-        if self.refreshes % 40 == 0 {
-            // empty ↔ full
-            if let Some(ic) = shell::icon(TRASH, self.icon_px()) {
-                trash.icon = Some(Rc::new(ic));
-                self.wake();
-            }
+        if tiles_new && self.trash_icon.is_some() {
+            trash.icon = self.trash_icon.clone();
         }
+        self.refreshes += 1;
         // wireless batteries: a tile before Downloads while a device is there to show
         crate::wireless::want(self.cfg.dock_batteries);
         if self.cfg.dock_batteries {
@@ -1051,13 +1062,15 @@ impl Dock {
             }
         }
         if self.cfg.downloads_stack {
-            let dl = self.cfg.extra_str("DownloadsFolder").filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
-            if let Some(dir) = dl {
+            if let Some(dir) = self.dl_dir.clone() {
                 let mut d = old.remove("downloads").unwrap_or_else(|| {
-                    let mut d = Item::new("downloads".into(), "Downloads".into(), shell::icon(&dir, self.icon_px()).map(Rc::new), 1.0);
+                    let mut d = Item::new("downloads".into(), "Downloads".into(), self.dl_icon.clone(), 1.0);
                     d.stack = true;
                     d
                 });
+                if tiles_new && self.dl_icon.is_some() {
+                    d.icon = self.dl_icon.clone();
+                }
                 d.launch = Some(dir);
                 next.push(d);
             }
@@ -1522,11 +1535,8 @@ impl Dock {
                 unsafe {
                     let _ = SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0);
                 }
-                if let Some(ic) = shell::icon(TRASH, self.icon_px()) {
-                    if let Some(t) = self.items.iter_mut().find(|i| i.trash) {
-                        t.icon = Some(Rc::new(ic));
-                    }
-                }
+                // the full ↔ empty icon arrives with the next refresh
+                shell_tiles_stale();
             }
             Do::Activate(h) => shell::activate(h),
             Do::Launch => {
@@ -1671,19 +1681,27 @@ impl Dock {
     /// The Downloads stack: its newest files in a menu above the icon (macOS "List" view); click opens one.
     fn downloads_menu(&mut self, i: usize) {
         let Some(dir) = self.items[i].launch.clone() else { return };
-        let mut files: Vec<(std::time::SystemTime, String, String)> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") {
-                    return None;
-                }
-                let md = e.metadata().ok()?;
-                let t = md.created().or_else(|_| md.modified()).ok()?;
-                Some((t, name, e.path().to_string_lossy().into_owned()))
-            }).collect())
-            .unwrap_or_default();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        files.truncate(15);
+        // listed on a worker: the folder can be on a network share or a drive that just went away, and the UI thread
+        // must not wait on that for more than a moment
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = dir.clone();
+        std::thread::spawn(move || {
+            let mut files: Vec<(std::time::SystemTime, String, String)> = std::fs::read_dir(&d)
+                .map(|rd| rd.flatten().filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") {
+                        return None;
+                    }
+                    let md = e.metadata().ok()?;
+                    let t = md.created().or_else(|_| md.modified()).ok()?;
+                    Some((t, name, e.path().to_string_lossy().into_owned()))
+                }).collect())
+                .unwrap_or_default();
+            files.sort_by(|a, b| b.0.cmp(&a.0));
+            files.truncate(15);
+            let _ = tx.send(files);
+        });
+        let files = rx.recv_timeout(Duration::from_millis(1500)).unwrap_or_default();
         let mut entries: Vec<Entry> = files.iter().map(|f| {
             let t: String = if f.1.chars().count() > 44 { f.1.chars().take(43).chain(Some('…')).collect() } else { f.1.clone() };
             Entry::item(t)
@@ -2466,6 +2484,82 @@ impl Dock {
         }
         None
     }
+}
+
+/// What the shell worker found for the Trash and Downloads tiles.
+#[derive(Default)]
+struct ShellTiles {
+    gen: u64,
+    downloads: Option<String>,
+    downloads_icon: Option<Pixmap>,
+    trash_icon: Option<Pixmap>,
+}
+
+struct TileState {
+    /// (configured Downloads folder, icon px) of the last request
+    key: Option<(Option<String>, u32)>,
+    busy: bool,
+    done: Option<Instant>,
+    last: Option<ShellTiles>,
+}
+
+static TILES: Mutex<TileState> = Mutex::new(TileState { key: None, busy: false, done: None, last: None });
+
+/// The Trash and Downloads tiles, resolved on a worker thread. The Downloads folder can be on a drive that is gone or
+/// on a network share, where even the existence check stalls for seconds, and the dock's refresh runs on the UI
+/// thread every 700 ms: that froze 0.6.3 on 6 Dec 2026 (hang.log: Dock::refresh → Path::is_dir). A new lookup starts
+/// when the last answer is older than `max_age` or was for another folder or icon size, never two at once, so a
+/// stuck one only keeps the old answer. Returns the newest answer when it is newer than `seen`. `wait` (the first
+/// refresh) waits up to 300 ms so the tiles are there from the start.
+fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64, wait: bool) -> Option<ShellTiles> {
+    let lock = || TILES.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut t = lock();
+        let key = (configured.clone(), px);
+        let stale = t.key.as_ref() != Some(&key) || t.done.is_none_or(|d| d.elapsed() >= max_age);
+        if stale && !t.busy {
+            t.busy = true;
+            t.key = Some(key);
+            // each part is published as soon as it is known, so a stalled Downloads drive cannot hold up the Trash
+            fn publish(f: impl FnOnce(&mut ShellTiles)) {
+                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
+                let mut l = t.last.take().unwrap_or_default();
+                l.gen += 1;
+                f(&mut l);
+                t.last = Some(l);
+            }
+            std::thread::spawn(move || {
+                let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+                let trash_icon = shell::icon(TRASH, px);
+                publish(|l| l.trash_icon = trash_icon);
+                let downloads = configured.filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
+                let downloads_icon = downloads.as_deref().and_then(|d| shell::icon(d, px));
+                publish(|l| {
+                    l.downloads = downloads;
+                    l.downloads_icon = downloads_icon;
+                });
+                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
+                t.busy = false;
+                t.done = Some(Instant::now());
+            });
+        }
+    }
+    let end = Instant::now() + Duration::from_millis(if wait { 300 } else { 0 });
+    loop {
+        {
+            let t = lock();
+            if !t.busy || Instant::now() >= end {
+                let l = t.last.as_ref().filter(|l| l.gen != seen)?;
+                return Some(ShellTiles { gen: l.gen, downloads: l.downloads.clone(), downloads_icon: l.downloads_icon.clone(), trash_icon: l.trash_icon.clone() });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Makes the next refresh look the tiles up again (after emptying the Recycle Bin).
+fn shell_tiles_stale() {
+    TILES.lock().unwrap_or_else(|e| e.into_inner()).done = None;
 }
 
 /// The user's Downloads folder (FOLDERID_Downloads, so a moved folder is found too).

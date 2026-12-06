@@ -6,6 +6,17 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Fixed
+- The dock could freeze when the Downloads folder sits on a drive that went away or on a network share: it
+  checked the folder every 0.7 seconds on the thread that draws the dock (seen in hang.log on 0.6.3). The Trash
+  and Downloads tiles are now looked up in the background, and the Downloads list is read in the background too.
+- Clicking a dock icon, Alt+Tab or the menu bar no longer waits on an app that is not responding: restoring and
+  raising its window no longer waits for the app, and minimizing skips the snapshot of a hung window (it waits at
+  most 0.6 s for any window). The dock also no longer waits on a hung Explorer when it redraws the glass or hides
+  the taskbar.
+- Less work at every dock refresh: each window's app identity is looked up once and then every few seconds, not
+  every 0.7 seconds.
+
 ## [0.6.3] - 2026-12-06
 
 ### Fixed

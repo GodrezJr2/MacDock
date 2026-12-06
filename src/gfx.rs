@@ -256,6 +256,10 @@ fn desktop_host() -> Option<(HWND, RECT)> {
 
 fn render_desktop() -> Option<(IWICBitmap, RECT)> {
     let (host, r) = desktop_host()?;
+    // PrintWindow waits for Explorer to paint; when it is hung the callers fall back to the wallpaper file
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(host) }.as_bool() {
+        return None;
+    }
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     unsafe {
         let sdc = GetDC(None);
