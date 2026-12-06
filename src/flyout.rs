@@ -38,7 +38,7 @@ pub fn set_motion(on: bool) {
     MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn motion() -> bool {
+pub fn motion() -> bool {
     MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 

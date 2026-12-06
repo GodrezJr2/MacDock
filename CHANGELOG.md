@@ -18,6 +18,10 @@ Each release on GitHub uses its section from this file as its notes.
 - App search in Spotlight, Launchpad and the Apps panel also finds apps by their initials ("vsc" for Visual
   Studio Code, "ps" for PowerShell) and by a near miss with a letter left out ("chrme" for Chrome), after the
   closer matches. Upper and lower case no longer matter anywhere in the name.
+- Alt+Tab opens as soon as its short tap delay is over (about 90 ms, was about 150 ms): the frosted glass is made in
+  the background from the moment Alt+Tab is pressed, and icons load in the background, so an app opened since the
+  last Alt+Tab no longer holds the panel up (its tile fills in a moment later). The panel fades in and the
+  selection glides from app to app, the name under it moving along; Reduce motion turns both off.
 
 ### Fixed
 - The dock could freeze when the Downloads folder sits on a drive that went away or on a network share: it

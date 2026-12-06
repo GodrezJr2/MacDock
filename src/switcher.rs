@@ -8,13 +8,19 @@
 //! else, since it must answer within Windows' timeout. The hook only swallows keys and posts messages; the
 //! window's thread does the work.
 //! The glass is a one-time screen capture under the panel, blurred, through gfx::liquid_glass, with a dark veil.
+//! It is built on a thread of its own as soon as Alt+Tab is pressed, and icons come from a loader thread, so
+//! neither holds up the panel. The panel fades in and the selection glides between apps (both off with
+//! Reduce motion), frames paced to the display by a thread that waits on DwmFlush.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use tiny_skia::{Color, FillRule, Paint, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, FillRule, Paint, Pixmap, PixmapMut, PixmapPaint, Transform};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
@@ -38,6 +44,10 @@ const NAME_H: f32 = 30.0; // row under the cells for the selected app's name
 const RADIUS: f32 = 30.0;
 const MARGIN: f32 = 40.0; // shadow room around the panel
 const SHOW_DELAY_MS: u32 = 90; // a quicker Alt+Tab tap switches without flashing the panel
+const FADE_MS: f32 = 110.0; // the panel fades in
+const SLIDE_MS: f32 = 140.0; // the selection glides to the next app
+const GLASS_WAIT: Duration = Duration::from_millis(300); // then the panel shows on plain glass rather than wait on
+const ICON_CACHE: usize = 48; // icons kept, apps no longer running included, before the cache is trimmed
 
 const TIMER_SHOW: usize = 1;
 const TIMER_POLL: usize = 2; // Alt released but its key-up missed (hook timed out, secure desktop): commit anyway
@@ -48,22 +58,44 @@ const WM_SW_COMMIT: u32 = WM_APP + 3;
 const WM_SW_CANCEL: u32 = WM_APP + 4;
 const WM_SW_QUIT: u32 = WM_APP + 5;
 const WM_SW_HIDE: u32 = WM_APP + 6;
+const WM_SW_ICON: u32 = WM_APP + 7; // icons came back from the loader thread
+const WM_SW_FRAME: u32 = WM_APP + 8; // the display took a frame: draw the next one
 
 static HWND_SW: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false); // an Alt+Tab session is running: the hook eats our keys
+static ANIMATING: AtomicBool = AtomicBool::new(false); // the pacer thread posts WM_SW_FRAME each frame
+static FRAME_QUEUED: AtomicBool = AtomicBool::new(false); // one WM_SW_FRAME at a time in the queue
+static LOADED: Mutex<Vec<(String, u32, Option<Pixmap>)>> = Mutex::new(Vec::new()); // (key, px, icon) from the loader
 
 struct App {
     key: String,
     name: String,
     wins: Vec<HWND>, // front first
-    icon: Option<Pixmap>,
+}
+
+/// An app's name and icon, kept across Alt+Tabs.
+struct Icon {
+    name: String,
+    src: String,         // what the icon is loaded from: shell:AppsFolder\aumid or the exe
+    exe: Option<String>, // tried when `src` gives nothing
+    pm: Option<Pixmap>,
+    px: u32,    // the size `pm` was made at, 0 before the first load came back
+    asked: u32, // the size last asked of the loader
+}
+
+struct IconJob {
+    key: String,
+    src: String,
+    exe: Option<String>,
+    px: u32,
 }
 
 struct Switcher {
     hwnd: HWND,
     shell: Shell,
-    icons: HashMap<String, (String, Option<Pixmap>)>, // key -> (name, icon at the current size)
+    icons: HashMap<String, Icon>,
     icon_px: u32,
+    loader: Option<mpsc::Sender<IconJob>>,
     apps: Vec<App>,
     sel: usize,
     shown: bool,
@@ -72,7 +104,11 @@ struct Switcher {
     size: (u32, u32),
     cell: f32, // device px
     glass: Option<Pixmap>,
+    glass_job: Option<mpsc::Receiver<Option<Pixmap>>>, // the glass being built since Alt+Tab was pressed
     surface: Option<Surface>,
+    label: Option<(String, u32, Option<Pixmap>)>, // the selected app's name: (app key, panel width, text)
+    shown_at: Option<Instant>,                    // fading in since
+    slide: Option<(f32, Instant)>,                // the selection gliding from this x since
     vdm: Option<IVirtualDesktopManager>, // None if COM has no virtual desktops: every window is taken as on this one
     mon: isize, // HMONITOR the switcher opens on, picked per Alt+Tab
     this_screen: bool, // list only the windows on `mon`
@@ -155,6 +191,85 @@ fn app_key(w: &AppWindow) -> String {
     }
 }
 
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Shadow + frosted dark glass for a panel at `pos`, `size` (`panel` inside it): what is on screen there
+/// now, blurred hard, or plain dark glass without `capture` (or when the capture fails). Runs on its own
+/// thread from the moment Alt+Tab is pressed (see Switcher::spawn_glass).
+fn build_glass(pos: (i32, i32), size: (u32, u32), s: f32, panel: (f32, f32, f32, f32), capture: bool) -> Option<Pixmap> {
+    let (w, h) = size;
+    let under = match capture.then(|| gfx::capture_screen(pos.0, pos.1, w, h)).flatten() {
+        Some(mut p) => {
+            gfx::blur(&mut p, 30.0 * s);
+            p
+        }
+        None => {
+            let mut p = Pixmap::new(w, h)?;
+            p.fill(Color::from_rgba8(0x30, 0x30, 0x30, 0xFF));
+            p
+        }
+    };
+    let mut pm = Pixmap::new(w, h)?;
+    let (x, y, pw, ph) = panel;
+    let r = RADIUS * s;
+    if let Some(path) = gfx::rrect(x, y + 6.0 * s, pw, ph, r) {
+        if let Some((sh, ox, oy)) = gfx::shadow(&path, 18.0 * s, (0, 0, 0, 0x60)) {
+            pm.draw_pixmap(ox as i32, oy as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+    let (mut g, gx, gy) = gfx::liquid_glass(&under, x, y, pw, ph, r, 16.0 * s, (0.0, 0.0), (0.0, 0.0))?;
+    if let Some(p) = gfx::rrect(x - gx as f32, y - gy as f32, pw, ph, r) {
+        let mut veil = Pixmap::new(g.width(), g.height())?;
+        veil.fill_path(&p, &paint((0x16, 0x16, 0x18), 0x78), FillRule::Winding, Transform::identity(), None);
+        g.draw_pixmap(0, 0, veil.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    pm.draw_pixmap(gx, gy, g.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    Some(pm)
+}
+
+/// The thread that loads icons, so a new app (or a new icon size) never holds up Alt+Tab: a shell icon can
+/// take tens of ms, and one of an exe on a drive that went away much longer. Results go to LOADED.
+fn icon_loader() -> mpsc::Sender<IconJob> {
+    let (tx, rx) = mpsc::channel::<IconJob>();
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        while let Ok(j) = rx.recv() {
+            let raw = shell::icon(&j.src, 256).or_else(|| j.exe.as_deref().and_then(|e| shell::icon(e, 256)));
+            let pm = raw.and_then(|r| crate::tile::make(&r, j.px).or_else(|| crate::tile::fit(&r, j.px)));
+            LOADED.lock().unwrap_or_else(|e| e.into_inner()).push((j.key, j.px, pm));
+            post(WM_SW_ICON, 0);
+        }
+    });
+    tx
+}
+
+/// The animation clock: while ANIMATING, a thread that waits for each display frame (DwmFlush) and posts
+/// WM_SW_FRAME, one at a time. The switcher thread itself never blocks on the display, so keys, the mouse
+/// and its timers are seen between frames.
+fn pacer() -> &'static std::thread::Thread {
+    static PACER: OnceLock<std::thread::Thread> = OnceLock::new();
+    PACER.get_or_init(|| {
+        std::thread::spawn(|| loop {
+            while !ANIMATING.load(Ordering::Relaxed) {
+                std::thread::park();
+            }
+            if unsafe { DwmFlush() }.is_err() {
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            if ANIMATING.load(Ordering::Relaxed) && !FRAME_QUEUED.swap(true, Ordering::Relaxed) {
+                // a frame that could not be posted must not leave the flag set: later fades would stall
+                if unsafe { PostMessageW(Switcher::hwnd(), WM_SW_FRAME, WPARAM(0), LPARAM(0)) }.is_err() {
+                    FRAME_QUEUED.store(false, Ordering::Relaxed);
+                }
+            }
+        })
+        .thread()
+        .clone()
+    })
+}
+
 impl Switcher {
     fn hwnd() -> HWND {
         HWND(HWND_SW.load(Ordering::Relaxed) as *mut _)
@@ -169,18 +284,18 @@ impl Switcher {
         listed(on_desktop, monitor_of(h), self.this_screen, self.mon)
     }
 
-    /// Running apps, most recently used first (the z-order), one entry per app.
+    /// Running apps, most recently used first (the z-order), one entry per app. Icons are not loaded here:
+    /// [`want_icons`](Self::want_icons) asks the loader thread, so a new app never holds up Alt+Tab.
     fn collect(&mut self) {
         let wins: Vec<AppWindow> = self.shell.app_windows().into_iter().filter(|w| self.lists(w.hwnd)).collect();
         let mut apps: Vec<App> = Vec::new();
-        let px = self.icon_px;
         for w in &wins {
             let key = app_key(w);
             if let Some(a) = apps.iter_mut().find(|a| a.key == key) {
                 a.wins.push(w.hwnd);
                 continue;
             }
-            let (name, icon) = self.icons.entry(key.clone()).or_insert_with(|| {
+            let ic = self.icons.entry(key.clone()).or_insert_with(|| {
                 let mut name = shell::friendly_name(w.exe.as_deref(), w.aumid.as_deref(), &w.title);
                 if name.eq_ignore_ascii_case("explorer") {
                     name = "File Explorer".into();
@@ -193,13 +308,48 @@ impl Switcher {
                     (None, Some(e)) => e.clone(),
                     _ => String::new(),
                 };
-                let raw = shell::icon(&src, 256).or_else(|| w.exe.as_deref().and_then(|e| shell::icon(e, 256)));
-                let icon = raw.and_then(|r| crate::tile::make(&r, px).or_else(|| crate::tile::fit(&r, px)));
-                (name, icon)
-            }).clone();
-            apps.push(App { key, name, wins: vec![w.hwnd], icon });
+                Icon { name, src, exe: w.exe.clone(), pm: None, px: 0, asked: 0 }
+            });
+            apps.push(App { key, name: ic.name.clone(), wins: vec![w.hwnd] });
+        }
+        if self.icons.len() > ICON_CACHE {
+            self.icons.retain(|k, _| apps.iter().any(|a| &a.key == k));
         }
         self.apps = apps;
+    }
+
+    /// Ask the loader thread for each listed app's icon not made at the current size yet. Until it comes
+    /// back, an icon of another size is drawn scaled, and an app with none gets a faint tile.
+    fn want_icons(&mut self) {
+        let px = self.icon_px;
+        if px == 0 {
+            return;
+        }
+        let tx = self.loader.get_or_insert_with(icon_loader);
+        for a in &self.apps {
+            let Some(ic) = self.icons.get_mut(&a.key) else { continue };
+            if ic.px != px && ic.asked != px {
+                ic.asked = px;
+                let _ = tx.send(IconJob { key: a.key.clone(), src: ic.src.clone(), exe: ic.exe.clone(), px });
+            }
+        }
+    }
+
+    /// Take the icons the loader made; redraw if one of them is on the panel.
+    fn icons_in(&mut self) {
+        let got = std::mem::take(&mut *LOADED.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut seen = false;
+        for (key, px, pm) in got {
+            let Some(ic) = self.icons.get_mut(&key) else { continue };
+            if pm.is_some() {
+                ic.pm = pm;
+            }
+            ic.px = px; // a failed load is not asked again at this size; an older icon stays
+            seen |= self.apps.iter().any(|a| a.key == key);
+        }
+        if seen {
+            self.render();
+        }
     }
 
     /// Size and centre the panel on the switcher's monitor.
@@ -220,10 +370,7 @@ impl Switcher {
                 cell = ((max_w - 2.0 * PAD * s) / n).max(40.0 * s); // many apps: smaller icons, like macOS
             }
             let icon_px = (cell - 2.0 * CELL_PAD * s * (cell / ((ICON + 2.0 * CELL_PAD) * s))).round().max(24.0) as u32;
-            if icon_px != self.icon_px || (s - self.s).abs() > 0.01 {
-                self.icon_px = icon_px;
-                self.icons.clear();
-            }
+            self.icon_px = icon_px; // icons of the old size are drawn scaled until the new ones come
             self.s = s;
             self.cell = cell;
             let pw = 2.0 * PAD * s + n * cell;
@@ -253,93 +400,149 @@ impl Switcher {
         })
     }
 
-    /// Shadow + frosted dark glass: what is on screen under the panel right now, blurred hard.
-    fn build_glass(&self) -> Option<Pixmap> {
-        let (w, h) = self.size;
-        let mut under = gfx::capture_screen(self.pos.0, self.pos.1, w, h).or_else(|| {
-            let mut p = Pixmap::new(w, h)?;
-            p.fill(Color::from_rgba8(0x30, 0x30, 0x30, 0xFF));
-            Some(p)
-        })?;
-        gfx::blur(&mut under, 30.0 * self.s);
-        let mut pm = Pixmap::new(w, h)?;
-        let (x, y, pw, ph) = self.panel();
-        let r = RADIUS * self.s;
-        if let Some(path) = gfx::rrect(x, y + 6.0 * self.s, pw, ph, r) {
-            if let Some((sh, ox, oy)) = gfx::shadow(&path, 18.0 * self.s, (0, 0, 0, 0x60)) {
-                pm.draw_pixmap(ox as i32, oy as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    /// The selection square's x: gliding from where it was towards the selected cell.
+    fn highlight_x(&self, now: Instant) -> f32 {
+        let to = self.cell_origin(self.sel).0;
+        match self.slide {
+            Some((from, at)) => {
+                let t = (now - at).as_secs_f32() * 1000.0 / SLIDE_MS;
+                if t >= 1.0 { to } else { from + (to - from) * ease_out(t) }
             }
+            None => to,
         }
-        let (mut g, gx, gy) = gfx::liquid_glass(&under, x, y, pw, ph, r, 16.0 * self.s, (0.0, 0.0), (0.0, 0.0))?;
-        if let Some(p) = gfx::rrect(x - gx as f32, y - gy as f32, pw, ph, r) {
-            let mut veil = Pixmap::new(g.width(), g.height())?;
-            veil.fill_path(&p, &paint((0x16, 0x16, 0x18), 0x78), FillRule::Winding, Transform::identity(), None);
-            g.draw_pixmap(0, 0, veil.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-        }
-        pm.draw_pixmap(gx, gy, g.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-        Some(pm)
     }
 
-    fn render(&mut self) {
-        if !self.shown {
+    fn alpha(&self, now: Instant) -> u8 {
+        match self.shown_at {
+            Some(at) => {
+                let t = (now - at).as_secs_f32() * 1000.0 / FADE_MS;
+                if t >= 1.0 { 255 } else { (255.0 * (0.25 + 0.75 * ease_out(t))).round() as u8 }
+            }
+            None => 255,
+        }
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        let busy = |at: Instant, ms: f32| (now - at).as_secs_f32() * 1000.0 < ms;
+        self.shown_at.is_some_and(|at| busy(at, FADE_MS)) || self.slide.is_some_and(|(_, at)| busy(at, SLIDE_MS))
+    }
+
+    /// The selected app's name, made once per selection (and panel width) rather than every frame. With one
+    /// app the panel is barely wider than its icon, so a long name is cut to fit first: the room to place it
+    /// in must come out positive, and one that is not is a panic (`min > max`, 25 Nov 2026).
+    fn ensure_label(&mut self) {
+        let Some(a) = self.apps.get(self.sel) else {
+            self.label = None;
+            return;
+        };
+        if self.label.as_ref().is_some_and(|(k, w, _)| *k == a.key && *w == self.size.0) {
             return;
         }
-        if self.glass.is_none() {
-            self.glass = self.build_glass();
-        }
-        let Some(glass) = &self.glass else { return };
-        let mut pm = glass.clone();
+        let (_, _, pw, _) = self.panel();
+        let font = Font { face: gfx::UI, px: (14.0 * self.s).round() as i32, weight: 600 };
+        let (_, t) = fit_name(&a.name, font, (pw - 24.0 * self.s).max(1.0));
+        self.label = Some((a.key.clone(), self.size.0, t));
+    }
+
+    /// Everything over the glass: the selection square, the icons, the selected app's name under the square.
+    fn draw(&self, pm: &mut PixmapMut, now: Instant) {
         let s = self.s;
         let cell = self.cell;
         let inset = cell * CELL_PAD / (ICON + 2.0 * CELL_PAD);
-        // selection square behind the chosen icon
-        let (sx, sy) = self.cell_origin(self.sel);
+        let target = cell - 2.0 * inset;
+        let sx = self.highlight_x(now);
+        let sy = self.cell_origin(self.sel).1;
         if let Some(p) = gfx::rrect(sx + 2.0 * s, sy + 2.0 * s, cell - 4.0 * s, cell - 4.0 * s, 20.0 * s * cell / ((ICON + 2.0 * CELL_PAD) * s)) {
             pm.fill_path(&p, &paint((255, 255, 255), 0x30), FillRule::Winding, Transform::identity(), None);
         }
         for (i, a) in self.apps.iter().enumerate() {
             let (cx, cy) = self.cell_origin(i);
-            if let Some(ic) = &a.icon {
-                let target = cell - 2.0 * inset;
-                let k = target / ic.width().max(ic.height()) as f32;
-                let (iw, ih) = (ic.width() as f32 * k, ic.height() as f32 * k);
-                let t = Transform::from_row(k, 0.0, 0.0, k, cx + (cell - iw) / 2.0, cy + (cell - ih) / 2.0);
-                let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-                pm.draw_pixmap(0, 0, ic.as_ref(), &paint, t, None);
+            match self.icons.get(&a.key).and_then(|ic| ic.pm.as_ref()) {
+                Some(ic) => {
+                    let k = target / ic.width().max(ic.height()) as f32;
+                    let (iw, ih) = (ic.width() as f32 * k, ic.height() as f32 * k);
+                    let (x, y) = (cx + (cell - iw) / 2.0, cy + (cell - ih) / 2.0);
+                    if (k - 1.0).abs() < 0.02 {
+                        // made at this size: pixel for pixel, sharper and cheaper than a resample
+                        pm.draw_pixmap(x.round() as i32, y.round() as i32, ic.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                    } else {
+                        let t = Transform::from_row(k, 0.0, 0.0, k, x, y);
+                        let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+                        pm.draw_pixmap(0, 0, ic.as_ref(), &paint, t, None);
+                    }
+                }
+                None => {
+                    // still loading, or the app has no icon: a faint tile keeps its place
+                    if let Some(p) = gfx::rrect(cx + inset, cy + inset, target, target, target * 0.225) {
+                        pm.fill_path(&p, &paint((255, 255, 255), 0x18), FillRule::Winding, Transform::identity(), None);
+                    }
+                }
             }
         }
-        // the selected app's name, centred under it, kept inside the panel. With one app the panel is
-        // barely wider than its icon, so a long name is cut to fit first: the room to place it in must
-        // come out positive, and one that is not is a panic (`min > max`, 25 Nov 2026).
-        if let Some(a) = self.apps.get(self.sel) {
+        if let Some((_, _, Some(t))) = &self.label {
             let (px, _, pw, _) = self.panel();
-            let font = Font { face: gfx::UI, px: (14.0 * s).round() as i32, weight: 600 };
-            let (_, t) = fit_name(&a.name, font, (pw - 24.0 * s).max(1.0));
-            if let Some(t) = t {
-                let x = name_x(sx + cell / 2.0, t.width() as f32, px, pw, s);
-                let y = sy + cell + (NAME_H * s - t.height() as f32) / 2.0;
-                pm.draw_pixmap(x.round() as i32, y.round() as i32, t.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-            }
+            let x = name_x(sx + cell / 2.0, t.width() as f32, px, pw, s);
+            let y = sy + cell + (NAME_H * s - t.height() as f32) / 2.0;
+            pm.draw_pixmap(x.round() as i32, y.round() as i32, t.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+    }
+
+    /// One frame straight into the window's surface: the glass copied in, the rest drawn over it.
+    fn render(&mut self) {
+        if !self.shown {
+            return;
+        }
+        let Some(glass) = self.glass.as_ref() else { return };
+        if (glass.width(), glass.height()) != self.size {
+            return; // built for another layout; show() and quit_selected() rebuild it with the layout
         }
         if self.surface.as_ref().is_none_or(|sf| (sf.w, sf.h) != self.size) {
             self.surface = Surface::new(self.size.0, self.size.1);
         }
-        if let Some(sf) = self.surface.as_mut() {
-            sf.bytes().copy_from_slice(pm.data());
-            sf.present(self.hwnd, self.pos.0, self.pos.1);
+        let Some(mut sf) = self.surface.take() else { return };
+        sf.bytes().copy_from_slice(glass.data());
+        self.ensure_label();
+        let now = Instant::now();
+        self.draw(&mut sf.pixmap(), now);
+        sf.present_alpha(self.hwnd, self.pos.0, self.pos.1, self.alpha(now));
+        self.surface = Some(sf);
+        if self.animating(now) {
+            if !ANIMATING.swap(true, Ordering::Relaxed) {
+                pacer().unpark();
+            }
+        } else {
+            ANIMATING.store(false, Ordering::Relaxed);
         }
     }
 
-    fn show(&mut self) {
+    /// Start building the glass for the current layout on a thread of its own: by the time the panel shows
+    /// (SHOW_DELAY_MS later) it is ready, instead of the capture and blur (~40 ms) coming after the delay.
+    fn spawn_glass(&mut self) {
+        let (pos, size, s, panel) = (self.pos, self.size, self.s, self.panel());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(build_glass(pos, size, s, panel, true));
+        });
+        self.glass = None;
+        self.glass_job = Some(rx);
+    }
+
+    fn show(&mut self, fade: bool) {
         if self.shown || self.apps.is_empty() {
             return;
         }
-        self.place();
-        if self.apps.iter().any(|a| a.icon.is_none()) || self.icons.is_empty() {
-            self.collect(); // icon size changed with the layout
+        if self.glass.as_ref().is_none_or(|g| (g.width(), g.height()) != self.size) {
+            self.glass = match self.glass_job.take() {
+                Some(rx) => rx.recv_timeout(GLASS_WAIT).ok().flatten(),
+                None => build_glass(self.pos, self.size, self.s, self.panel(), true),
+            };
+        }
+        if self.glass.as_ref().is_none_or(|g| (g.width(), g.height()) != self.size) {
+            self.glass = build_glass(self.pos, self.size, self.s, self.panel(), false);
         }
         self.shown = true;
-        self.glass = None;
+        self.shown_at = (fade && crate::flyout::motion()).then(Instant::now);
+        self.slide = None;
         self.render();
         unsafe {
             let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -359,9 +562,15 @@ impl Switcher {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
+        ANIMATING.store(false, Ordering::Relaxed);
+        FRAME_QUEUED.store(false, Ordering::Relaxed); // a frame still queued just draws nothing
         self.shown = false;
         self.glass = None;
+        self.glass_job = None;
         self.surface = None;
+        self.label = None;
+        self.shown_at = None;
+        self.slide = None;
         self.apps.clear();
     }
 
@@ -369,14 +578,14 @@ impl Switcher {
         // read per Alt+Tab, so the Settings switch applies to the next one
         self.this_screen = config::switcher_this_screen();
         self.mon = target_monitor();
-        if self.icon_px == 0 {
-            self.place();
-        }
         self.collect();
         if self.apps.is_empty() {
             self.end();
             return;
         }
+        self.place();
+        self.want_icons();
+        self.spawn_glass();
         let n = self.apps.len();
         self.sel = if n == 1 { 0 } else if back { n - 1 } else { 1 };
         // an unrelated key between Alt down and Alt up, or the foreground app opens its menu bar on Alt up
@@ -387,13 +596,23 @@ impl Switcher {
         }
     }
 
+    /// Select app `i`, the square gliding over from where it is now.
+    fn select(&mut self, i: usize) {
+        if i == self.sel || i >= self.apps.len() {
+            return;
+        }
+        let now = Instant::now();
+        self.slide = (self.shown && crate::flyout::motion()).then(|| (self.highlight_x(now), now));
+        self.sel = i;
+        self.render();
+    }
+
     fn step(&mut self, back: bool) {
         let n = self.apps.len();
         if n == 0 {
             return;
         }
-        self.sel = if back { (self.sel + n - 1) % n } else { (self.sel + 1) % n };
-        self.render();
+        self.select(if back { (self.sel + n - 1) % n } else { (self.sel + 1) % n });
     }
 
     fn commit(&mut self) {
@@ -423,13 +642,20 @@ impl Switcher {
             return;
         }
         self.sel = self.sel.min(self.apps.len() - 1);
+        self.slide = None;
+        // fewer cells: a smaller panel, its glass captured again
+        self.place();
+        self.want_icons();
         if self.shown {
-            // fewer cells: resize around the same glass capture
             self.shown = false;
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
-            self.show();
+            self.glass = None;
+            self.glass_job = None;
+            self.show(false);
+        } else {
+            self.spawn_glass();
         }
     }
 
@@ -553,9 +779,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             with(|s| s.hide_selected());
             return LRESULT(0);
         }
+        WM_SW_ICON => {
+            with(|s| s.icons_in());
+            return LRESULT(0);
+        }
+        WM_SW_FRAME => {
+            FRAME_QUEUED.store(false, Ordering::Relaxed);
+            with(|s| s.render());
+            return LRESULT(0);
+        }
         WM_TIMER if wp.0 == TIMER_SHOW => {
             let _ = KillTimer(h, TIMER_SHOW);
-            with(|s| s.show());
+            with(|s| s.show(true));
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == TIMER_POLL => {
@@ -569,10 +804,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
             with(|s| {
                 if let Some(i) = s.cell_at(x, y) {
-                    if i != s.sel {
-                        s.sel = i;
-                        s.render();
-                    }
+                    s.select(i);
                 }
             });
             return LRESULT(0);
@@ -614,15 +846,16 @@ pub fn start() {
         HWND_SW.store(hwnd.0 as isize, Ordering::Relaxed);
         let vdm: Option<IVirtualDesktopManager> = CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok();
         let sw = Switcher {
-            hwnd, shell: Shell::default(), icons: HashMap::new(), icon_px: 0, apps: Vec::new(), sel: 0, shown: false,
-            s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, surface: None,
-            vdm, mon: target_monitor(), this_screen: true,
+            hwnd, shell: Shell::default(), icons: HashMap::new(), icon_px: 0, loader: None, apps: Vec::new(), sel: 0,
+            shown: false, s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, glass_job: None, surface: None,
+            label: None, shown_at: None, slide: None, vdm, mon: target_monitor(), this_screen: true,
         };
         STATE.with(|st| *st.borrow_mut() = Some(sw));
         with(|s| {
-            // fetch the icons now so the first Alt+Tab is not slow
-            s.place();
+            // ask for the running apps' icons now, so the first Alt+Tab has them
             s.collect();
+            s.place();
+            s.want_icons();
             s.apps.clear();
         });
         hook_thread();
@@ -654,6 +887,50 @@ fn hook_thread() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes target/switcher_glide.png (the square half way from the first app to the third) and
+    /// target/switcher.png (settled), over the real screen. One app has no icon: its faint tile shows.
+    #[test]
+    #[ignore]
+    fn switcher_snapshot() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut sw = Switcher {
+            hwnd: HWND::default(), shell: Shell::default(), icons: HashMap::new(), icon_px: 0, loader: None, apps: Vec::new(),
+            sel: 0, shown: true, s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, glass_job: None, surface: None,
+            label: None, shown_at: None, slide: None, vdm: None, mon: target_monitor(), this_screen: true,
+        };
+        for (name, src) in [
+            ("File Explorer", r"C:\Windows\explorer.exe"),
+            ("Notepad", r"C:\Windows\System32\notepad.exe"),
+            ("Command Prompt", r"C:\Windows\System32\cmd.exe"),
+            ("Missing", r"C:\nowhere\missing.exe"),
+            ("Registry Editor", r"C:\Windows\regedit.exe"),
+        ] {
+            let key = format!("exe:{src}");
+            sw.icons.insert(key.clone(), Icon { name: name.into(), src: src.into(), exe: None, pm: None, px: 0, asked: 0 });
+            sw.apps.push(App { key, name: name.into(), wins: Vec::new() });
+        }
+        sw.place();
+        let px = sw.icon_px;
+        for ic in sw.icons.values_mut() {
+            ic.pm = shell::icon(&ic.src, 256).and_then(|r| crate::tile::make(&r, px));
+            ic.px = px;
+        }
+        sw.glass = build_glass(sw.pos, sw.size, sw.s, sw.panel(), true);
+        let now = Instant::now();
+        sw.slide = Some((sw.cell_origin(0).0, now - Duration::from_millis(30)));
+        sw.sel = 2;
+        for (file, slide) in [("switcher_glide", sw.slide), ("switcher", None)] {
+            sw.slide = slide;
+            sw.ensure_label();
+            let mut pm = sw.glass.clone().unwrap();
+            sw.draw(&mut pm.as_mut(), now);
+            let path = format!(r"{}\target\{file}.png", env!("CARGO_MANIFEST_DIR"));
+            assert!(gfx::save_png(&path, pm.width(), pm.height(), pm.data()));
+        }
+    }
 
     #[test]
     fn listed_keeps_current_desktop_and_optionally_this_screen() {
