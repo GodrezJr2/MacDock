@@ -47,6 +47,12 @@ pub enum Key {
     /// 0 auto (December), 1 on, 2 off
     Seasonal,
     Snow,
+    FullscreenReveal,
+    /// 0 the picker (live previews), 1 the fan of cards
+    WindowPreview,
+    WindowDots,
+    ClickCycles,
+    MenuBarFullscreen,
 }
 
 pub enum Change {
@@ -68,8 +74,10 @@ const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
 const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
+const PREVIEWS: [&str; 2] = ["picker", "fan"];
+const PREVIEW_NAMES: [&str; 2] = ["Previews", "Fan"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
-const CHOICES: [Key; 3] = [Key::Language, Key::LaunchpadStyle, Key::Seasonal];
+const CHOICES: [Key; 4] = [Key::Language, Key::LaunchpadStyle, Key::Seasonal, Key::WindowPreview];
 
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
@@ -118,6 +126,16 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.seasonal = s.into();
             return changed;
         }
+        Key::WindowPreview => {
+            let p = PREVIEWS[(v.round() as usize).min(PREVIEWS.len() - 1)];
+            let changed = c.window_preview != p;
+            c.window_preview = p.into();
+            return changed;
+        }
+        Key::FullscreenReveal => Some(&mut c.fullscreen_reveal),
+        Key::WindowDots => Some(&mut c.window_dots),
+        Key::ClickCycles => Some(&mut c.click_cycles),
+        Key::MenuBarFullscreen => Some(&mut c.menu_bar_fullscreen),
         Key::Snow => Some(&mut c.snow),
         Key::AutoHide => Some(&mut c.auto_hide),
         Key::Recents => Some(&mut c.show_recents),
@@ -213,8 +231,12 @@ fn dock_rows() -> Vec<Row> {
         Row::Slider(Key::IconSize, "Size", 32.0, 96.0),
         Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
         Row::Switch(Key::AutoHide, "Automatically hide the dock"),
+        Row::Switch(Key::FullscreenReveal, "Show dock over full-screen apps"),
         Row::Switch(Key::Recents, "Show recent apps"),
-        Row::Switch(Key::WindowFan, "Fan out windows on hover"),
+        Row::Switch(Key::WindowFan, "Show an app's windows on hover"),
+        Row::Choice(Key::WindowPreview, "Windows on hover", &PREVIEW_NAMES),
+        Row::Switch(Key::WindowDots, "A dot for each window"),
+        Row::Switch(Key::ClickCycles, "Click cycles through an app's windows"),
         Row::Switch(Key::Downloads, "Show Downloads stack"),
         Row::Switch(Key::Batteries, "Wireless device batteries"),
         Row::Switch(Key::Tiles, "Icons on rounded tiles"),
@@ -227,6 +249,7 @@ fn desktop_rows() -> Vec<Row> {
     vec![
         Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar"),
         Row::Switch(Key::MenuBar, "Menu bar"),
+        Row::Switch(Key::MenuBarFullscreen, "Menu bar over full-screen apps"),
         Row::Switch(Key::BatteryPct, "Battery percentage"),
         Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"),
         Row::Switch(Key::AiUsage, "AI usage in the menu bar"),
@@ -420,6 +443,11 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Language => LANGS.iter().position(|l| *l == c.language).unwrap_or(0) as f64,
         Key::LaunchpadStyle => STYLES.iter().position(|l| *l == c.launchpad_style).unwrap_or(0) as f64,
         Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
+        Key::WindowPreview => PREVIEWS.iter().position(|l| *l == c.window_preview).unwrap_or(0) as f64,
+        Key::FullscreenReveal => b(c.fullscreen_reveal),
+        Key::WindowDots => b(c.window_dots),
+        Key::ClickCycles => b(c.click_cycles),
+        Key::MenuBarFullscreen => b(c.menu_bar_fullscreen),
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -462,11 +490,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 31] = [
+const ALL: [Key; 36] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass,
+    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
 fn id_of(k: Key) -> u32 {

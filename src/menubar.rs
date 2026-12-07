@@ -358,6 +358,8 @@ pub struct MenuBar {
     screen_h: f64,
     appbar: bool,
     hidden: bool,
+    /// up over a full-screen app: drawn on a dark strip of its own (see set_over_app)
+    over_app: bool,
     tray: bool,
     ai: bool,
     battery_pct: bool,
@@ -389,7 +391,7 @@ impl MenuBar {
         let n = read_net();
         watch_net();
         MenuBar {
-            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, tray, battery_pct,
+            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
             ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_live: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
@@ -478,6 +480,18 @@ impl MenuBar {
                 crate::taskbar::appbar_message(ABM_REMOVE, &mut d);
             }
             self.appbar = false;
+        }
+    }
+
+    /// The bar is up over a full-screen app (MenuBarFullscreen) instead of over the wallpaper. Its content normally
+    /// sits straight on the wallpaper, black or white to suit it; over an app that would be black text on a dark
+    /// video one moment and white on a bright page the next. So there it gets a dark strip of its own and white
+    /// content, like the macOS menu bar over a full-screen app.
+    pub fn set_over_app(&mut self, on: bool) {
+        if on != self.over_app {
+            self.over_app = on;
+            self.dirty = true;
+            self.render();
         }
     }
 
@@ -1086,14 +1100,16 @@ Open the release page to update by hand?")) {
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
-        pm.fill(Color::from_rgba8(0, 0, 0, 1));
+        // Over a full-screen app: a dark strip, so the content reads whatever the app shows under it.
+        pm.fill(if self.over_app { Color::from_rgba8(0x1E, 0x1C, 0x1C, 0xEB) } else { Color::from_rgba8(0, 0, 0, 1) });
+        let dark_text = self.dark_text && !self.over_app;
         let mut content = Pixmap::new(w, h).unwrap();
         for (i, s) in self.slots.iter().enumerate() {
             let lit = if self.open == Some(i) { 0x40 } else if self.hover == Some(i) { 0x30 } else { 0 };
             if lit > 0 {
                 if let Some(p) = gfx::rrect(s.x as f32 * dpi, 3.0 * dpi, s.w as f32 * dpi, (H as f32 - 6.0) * dpi, 5.0 * dpi) {
                     let mut paint = Paint::default();
-                    if self.dark_text {
+                    if dark_text {
                         paint.set_color_rgba8(0, 0, 0, lit / 2);
                     } else {
                         paint.set_color_rgba8(255, 255, 255, lit);
@@ -1153,7 +1169,7 @@ Open the release page to update by hand?")) {
                 Item::Clock => self.draw_text(&mut content, &self.clock, self.font(400), cx, mid),
             }
         }
-        if self.dark_text {
+        if dark_text {
             // bright wallpaper: the white glyphs turn black (coloured ones, like a charging battery, stay)
             for px in content.pixels_mut() {
                 let (r, g, b) = (px.red(), px.green(), px.blue());

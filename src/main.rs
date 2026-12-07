@@ -31,6 +31,7 @@ mod genie_gpu;
 mod gfx;
 mod menu;
 mod menubar;
+mod picker;
 mod power;
 mod shell;
 mod snow;
@@ -137,6 +138,10 @@ struct App {
     /// the window in win is Edit Widgets, not Settings
     win_widgets: bool,
     fullscreen: bool,
+    /// the full-screen window found at the last look (see fullscreen_window)
+    fs_window: Option<isize>,
+    /// the menu bar is out of the way for a full-screen app (it stays up over one with MenuBarFullscreen)
+    bar_away: bool,
     explorer_pid: Option<u32>,
     /// menu bar, widgets, Alt+Tab, Claude login as this process started them (changing them needs a restart)
     started: [bool; 4],
@@ -206,25 +211,46 @@ impl App {
     }
 
     fn update_fullscreen(&mut self) {
-        let full_rect = foreground_fullscreen_rect();
+        let found = fullscreen_window(self.fs_window.map(|h| HWND(h as *mut _)));
+        self.fs_window = found.map(|(h, _)| h.0 as isize);
+        let full_rect = found.map(|(_, r)| r);
+        // each dock steps aside for a full-screen app on its own screen (and can be brought up over it from
+        // that screen's bottom edge: Dock::set_fullscreen)
         for d in &mut self.secondary {
-            d.set_fullscreen_hidden(full_rect == Some(d.display.rect));
+            d.set_fullscreen(full_rect == Some(d.display.rect));
         }
         let on = full_rect == Some(self.dock.display.rect);
+        self.dock.set_fullscreen(on);
         if on != self.fullscreen {
             self.fullscreen = on;
-            self.dock.set_fullscreen_hidden(on);
             if let Some(g) = self.genie.as_mut() {
                 g.pause(on); // game mode: nothing of ours in the input path
             }
-            ai_usage::set_paused(on);
             snow::pause(on);
             widgets::pause(on);
-            if let Some(b) = self.bar.as_mut() {
-                b.set_hidden(on);
-            }
             if !on {
                 taskbar::keep_hidden(); // Explorer re-shows it as the fullscreen app leaves
+            }
+        }
+        // The menu bar stays up over a full-screen window (MenuBarFullscreen): a browser in F11 or a video then
+        // plays under it. Only a game in exclusive full screen still sends it away: nothing can be drawn over
+        // that, and a window shown there can throw the game out of the mode. Looked at every time, not only when
+        // full screen starts: a game can switch to exclusive after its window is already up.
+        let bar_away = on && (!self.dock.cfg.menu_bar_fullscreen || shell::exclusive_fullscreen());
+        if bar_away != self.bar_away {
+            self.bar_away = bar_away;
+            ai_usage::set_paused(bar_away); // its numbers are only shown in the bar
+            if let Some(b) = self.bar.as_mut() {
+                b.set_hidden(bar_away);
+            }
+        }
+        if let Some(b) = self.bar.as_mut() {
+            b.set_over_app(on && !bar_away);
+            if on && !bar_away {
+                // a full-screen window can be topmost itself (a player kept on top): the bar goes above it
+                unsafe {
+                    let _ = SetWindowPos(b.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
         }
     }
@@ -377,6 +403,7 @@ impl App {
                 let c = self.dock.config().clone();
                 match k {
                     Key::WinSpotlight => winkey::set(c.win_spotlight),
+                    Key::MenuBarFullscreen => self.update_fullscreen(),
                     Key::Genie => {
                         if c.genie && self.genie.is_none() {
                             let mut g = genie::Genie::new();
@@ -513,6 +540,9 @@ impl App {
                 if let Some(a) = action { return self.act(a, source); }
             }
             Ev::Foreground(h) => {
+                // another window came to the front: a full-screen app arrived or was left. The refresh timer
+                // asks too, but only every 3 s while the dock is away
+                self.update_fullscreen();
                 for d in &mut self.secondary { d.on_foreground(HWND(h as *mut _)); }
                 self.keep_over_desktop(HWND(h as *mut _));
                 self.dock.on_foreground(HWND(h as *mut _));
@@ -627,7 +657,7 @@ mod monitor_tests {
         cfg.hide_taskbar = false;
         cfg.badges = false;
         let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(),
-            genie: None, bar: None, fly: None, win: None, win_widgets: false, fullscreen: false, explorer_pid: None, started: [false; 4] };
+            genie: None, bar: None, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: None, started: [false; 4] };
         app.reconcile_displays();
         assert_eq!(app.secondary.len(), displays.len());
         let first = app.secondary[0].hwnd;
@@ -710,12 +740,31 @@ fn desktop_raised() -> bool {
     }
 }
 
-fn foreground_fullscreen_rect() -> Option<RECT> {
+/// The full-screen window in front, with its rect. `last` is the one found the time before: while a window of
+/// ours is in front (a dock menu takes the focus while it is open, Settings) or none is (between two windows), it
+/// still counts for as long as it is there and full screen. Otherwise right-clicking the dock while it is up over
+/// a full-screen app would end game mode under it, and menu bar and widgets would flash up over the app.
+fn fullscreen_window(last: Option<HWND>) -> Option<(HWND, RECT)> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() || shell::window_pid(fg) == std::process::id() {
-            return None;
+            let h = last.filter(|&h| IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool())?;
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked != 0 {
+                return None; // on another virtual desktop now
+            }
+            return fullscreen_rect(h).map(|r| (h, r));
         }
+        fullscreen_rect(fg).map(|r| (fg, r))
+    }
+}
+
+/// The window's rect if it is a full-screen app window: no title bar, and not a screenshot overlay or the shell.
+/// The caller compares the rect with a monitor's.
+fn fullscreen_rect(fg: HWND) -> Option<RECT> {
+    unsafe {
         // screenshot / screen tool overlays cover the screen for a moment; hiding for them made dock and bar
         // blink away on every Win+Shift+S. Tool windows (no taskbar button) are never a game either.
         if GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
@@ -823,7 +872,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     let want_widgets = cfg.desktop_widgets;
     let want_switcher = cfg.app_switcher;
     let started = [cfg.menu_bar, want_widgets, want_switcher, cfg.claude_usage_oauth];
-    let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(), genie, bar, fly: None, win: None, win_widgets: false, fullscreen: false, explorer_pid: taskbar::explorer_pid(), started };
+    let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(), genie, bar, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: taskbar::explorer_pid(), started };
     app.apply_genie_timing();
     if app.dock.config().launchpad_style == "classic" {
         flyout::warm_backdrop(); // only the full-screen Launchpad draws over it (~8 MB at 1080p)
@@ -840,6 +889,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         switcher::start();
         fan::start();
     }
+    picker::start();
     winkey::set(app.dock.config().win_spotlight);
     snow::set(app.dock.config().snowing());
     update::cleanup();
