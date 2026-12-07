@@ -57,6 +57,15 @@ const ATTENTION_CYCLE: f64 = 1.1;
 const LAUNCH_PERIOD: f64 = 0.62;
 /// seconds the pointer rests on an app with several windows before they fan out
 const FAN_DWELL: f64 = 0.4;
+/// how often the bottom edge is looked at while the dock is slid away, in ms
+const EDGE_MS: u32 = 60;
+/// seconds the pointer has to rest on the bottom edge before the dock comes up over a full-screen app: long
+/// enough that reaching for a video's seek bar or a game's bottom row does not bring it up by accident
+const FS_DWELL: f64 = 0.25;
+/// the most running dots an app gets (one per window up to this)
+const MAX_DOTS: usize = 3;
+/// centre to centre of two running dots, DIPs
+const DOT_STEP: f64 = 6.5;
 
 // ------------------------------------------------------------------ window messages → events
 // The window procedure only queues events; the main loop handles them. That keeps re-entrant calls
@@ -67,6 +76,8 @@ pub enum DockEv {
     Down,
     Up,
     RightUp,
+    /// the wheel button was let go: another window of the app under it
+    MiddleUp,
     Refresh,
     DisplayChanged,
     DisplaySettled,
@@ -118,6 +129,44 @@ fn ev(h: HWND, e: DockEv) {
     push(Ev::Dock(h, e));
 }
 
+/// An app's windows are up above its icon: the picker's previews, or the fan of cards.
+fn previews_open() -> bool {
+    crate::picker::is_open() || crate::fan::is_open()
+}
+
+fn previews_hide() {
+    crate::picker::hide();
+    crate::fan::hide();
+}
+
+/// The pointer is the user's to point with: no button held, not hidden and not confined by the app in front.
+fn pointer_free() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+    unsafe {
+        if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
+            return false;
+        }
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid()) {
+            return false;
+        }
+        let mut clip = windows::Win32::Foundation::RECT::default();
+        if GetClipCursor(&mut clip).is_ok() {
+            let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+            let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            if clip.left > x || clip.top > y || clip.right < x + w || clip.bottom < y + h {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn shift_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 }
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
@@ -135,6 +184,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_LBUTTONDOWN => ev(h, DockEv::Down),
         WM_LBUTTONUP => ev(h, DockEv::Up),
         WM_RBUTTONUP => ev(h, DockEv::RightUp),
+        WM_MBUTTONUP => ev(h, DockEv::MiddleUp),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => match w.0 {
             TIMER_REFRESH => ev(h, DockEv::Refresh),
@@ -165,6 +215,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         crate::backdrop::WM_BACKDROP if w.0 == 2 => ev(h, DockEv::BackdropReady),
         crate::backdrop::WM_BACKDROP => ev(h, DockEv::Backdrop(w.0 == 1)),
         crate::fan::WM_FAN_PICK => ev(h, DockEv::FanPick(w.0 as isize)),
+        // the window picker closed a window: look at the windows again now, not at the next refresh
+        crate::picker::WM_DOCK_REFRESH => ev(h, DockEv::Refresh),
         // the session is ending and we may not get another chance: put the taskbar back now
         WM_ENDSESSION if w.0 != 0 => {
             taskbar::restore(false);
@@ -221,6 +273,9 @@ struct Item {
     sep_before: bool,  // a divider goes before this item
     icon: Option<Rc<Pixmap>>,
     wins: Vec<AppWindow>,
+    /// the app's windows in the order they turned up, which stays put (wins is by z-order and reshuffles with
+    /// every focus change): what a click steps through and the order the picker shows them in
+    ring: Vec<isize>,
     // animation state, DIPs
     scale: f64,
     presence: f64,
@@ -237,6 +292,8 @@ struct Item {
     /// the last flash of this app's request; a flash soon after its bounces ended is the same request
     attention_last: Option<Instant>,
     dot: f64,
+    /// how many running dots are drawn, eased towards the window count (1.0 ..= MAX_DOTS)
+    dots: f64,
     /// the running dot is drawn dark: the glass right under it is light
     dot_dark: bool,
     badge: u32,
@@ -246,12 +303,17 @@ struct Item {
 impl Item {
     fn new(key: String, name: String, icon: Option<Rc<Pixmap>>, presence: f64) -> Item {
         Item {
-            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(),
+            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(), ring: Vec::new(),
             scale: 1.0, presence, leaving: false, x: 0.0, size: 0.0, bounce_t: 0.0,
             launching: false, launch_started: Instant::now(), wins_at_launch: 0,
             attention: false, attention_bounce: false, attention_started: Instant::now(), attention_last: None,
-            dot: 0.0, dot_dark: false, badge: 0, badge_text: None,
+            dot: 0.0, dots: 1.0, dot_dark: false, badge: 0, badge_text: None,
         }
+    }
+
+    /// A real app (not the Trash, a stack, the batteries tile or the Apps item).
+    fn is_app(&self) -> bool {
+        !self.trash && !self.stack && !self.batteries && self.launch.as_deref() != Some(APPS_ITEM)
     }
 
     fn running(&self) -> bool {
@@ -359,6 +421,23 @@ fn launcher_of(pinned: &str, running: &str) -> bool {
     eq_ic(&file, "Update.exe") || eq_ic(&file, &run_file)
 }
 
+/// The window a click goes to from `cur`: the next one in the ring that is still there, round and round.
+/// None when `cur` is not in the ring or no other window is left.
+fn next_in_ring(ring: &[isize], cur: isize, alive: impl Fn(isize) -> bool) -> Option<isize> {
+    let at = ring.iter().position(|&h| h == cur)?;
+    (1..ring.len()).map(|k| ring[(at + k) % ring.len()]).find(|&h| alive(h))
+}
+
+/// Keep `ring` to the windows that are still there, in the order it has them, with new ones at the end.
+fn update_ring(ring: &mut Vec<isize>, now: &[isize]) {
+    ring.retain(|h| now.contains(h));
+    for h in now {
+        if !ring.contains(h) {
+            ring.push(*h);
+        }
+    }
+}
+
 pub fn approach(v: f64, target: f64, k: f64) -> f64 {
     let v = v + (target - v) * k;
     if (target - v).abs() < 0.002 { target } else { v }
@@ -418,7 +497,13 @@ pub struct Dock {
     clock: Instant,
     last_t: f64,
     pub awake: bool,
-    hidden: bool, // game mode: a fullscreen app is in front
+    /// the window is off screen and nothing is drawn: a full-screen app is in front and the dock is not peeking
+    hidden: bool,
+    /// a full-screen app is in front on this screen: the dock stays away, and (FullscreenReveal) comes up over
+    /// it while the pointer rests on the bottom edge
+    fullscreen: bool,
+    /// since when the pointer has been resting on the bottom edge under a full-screen app
+    fs_edge_since: Option<Instant>,
     sig: String,
     refreshes: u32,
     appbar: bool,
@@ -483,6 +568,7 @@ impl Dock {
             win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, light_glass: false, wall_settle: 0, wall_sig: (0, 0), backdrop: crate::backdrop::Backdrop::new(hwnd, display.primary), backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, behind: None, glass_layer: None, over: None, wall_strip: None,
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
             plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
+            fullscreen: false, fs_edge_since: None,
             sig: String::new(), refreshes: 0, appbar: false, reserved: None,
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
@@ -500,9 +586,7 @@ impl Dock {
         unsafe {
             SetTimer(self.hwnd, TIMER_REFRESH, 700, None);
             SetTimer(self.hwnd, TIMER_WALLPAPER, 5_000, None);
-            if self.cfg.auto_hide {
-                SetTimer(self.hwnd, TIMER_EDGE, 60, None);
-            }
+            self.sync_edge_timer();
             if self.cfg.badges {
                 SetTimer(self.hwnd, TIMER_TOASTS, 3000, None);
             }
@@ -646,6 +730,14 @@ impl Dock {
             let on = self.cfg.auto_hide;
             self.apply_auto_hide(on);
         }
+        if old.fullscreen_reveal != self.cfg.fullscreen_reveal {
+            self.fs_edge_since = None;
+            self.sync_edge_timer();
+        }
+        if old.window_preview != self.cfg.window_preview || old.window_fan != self.cfg.window_fan {
+            previews_hide();
+            self.fan_hover = None;
+        }
         if old.badges != self.cfg.badges {
             unsafe {
                 if self.cfg.badges {
@@ -683,16 +775,26 @@ impl Dock {
     }
 
     fn apply_auto_hide(&mut self, on: bool) {
+        if on {
+            self.unreserve();
+        } else {
+            self.reserve();
+        }
+        self.sync_edge_timer();
+        self.wake();
+    }
+
+    /// The bottom edge is watched for as long as the dock can be slid away: with auto-hide, and while a
+    /// full-screen app is in front that the dock comes up over.
+    fn sync_edge_timer(&self) {
+        let watch = self.cfg.auto_hide || (self.fullscreen && self.cfg.fullscreen_reveal);
         unsafe {
-            if on {
-                self.unreserve();
-                SetTimer(self.hwnd, TIMER_EDGE, 60, None);
+            if watch {
+                SetTimer(self.hwnd, TIMER_EDGE, EDGE_MS, None);
             } else {
-                self.reserve();
                 let _ = KillTimer(self.hwnd, TIMER_EDGE);
             }
         }
-        self.wake();
     }
 
     /// The pointer is on the bottom edge of this screen (where the hidden dock waits).
@@ -706,7 +808,8 @@ impl Dock {
 
     /// Show the dock for a moment even when hidden: a genie aiming at it, an app asking for attention.
     pub fn peek(&mut self, seconds: f64) {
-        if !self.cfg.auto_hide {
+        // not over a full-screen app: there only the pointer on the bottom edge brings the dock up
+        if !self.cfg.auto_hide || self.fullscreen {
             return;
         }
         let until = Instant::now() + Duration::from_secs_f64(seconds);
@@ -800,21 +903,99 @@ impl Dock {
         self.wake();
     }
 
-    pub fn set_fullscreen_hidden(&mut self, on: bool) {
-        if self.hidden == on { return; }
-        self.hidden = on;
-        self.drawn.clear();
-        unsafe {
-            let _ = ShowWindow(self.hwnd, if on { SW_HIDE } else { SW_SHOWNOACTIVATE });
-            // game mode: poll slowly until the fullscreen app goes away
-            SetTimer(self.hwnd, TIMER_REFRESH, if on { 3000 } else { 700 }, None);
+    /// A full-screen app (a browser in F11, a video, a game) came to the front on this screen, or left. While it
+    /// is there the dock is out of its way: window hidden, nothing drawn, a slow refresh. With FullscreenReveal the
+    /// bottom edge is still watched, and resting the pointer on it slides the dock up over the app (fs_edge_poll),
+    /// where it then behaves as an auto-hiding dock until the pointer leaves it.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        if self.fullscreen == on {
+            return;
         }
+        self.fullscreen = on;
+        self.fs_edge_since = None;
         if on {
-            self.awake = false;
-            self.surface = None; // its pixels are big; it comes back on the next frame
+            self.conceal();
+        } else if self.hidden {
+            if !self.cfg.auto_hide {
+                self.hide = 0.0; // back where it rests, at once, as it left
+            }
+            self.reveal();
         } else {
+            // it was up over the app: carry on from there (an auto-hiding dock slides away by itself)
+            self.drawn.clear();
             self.wake();
         }
+        self.sync_edge_timer();
+    }
+
+    /// Take the dock off the screen under a full-screen app.
+    fn conceal(&mut self) {
+        previews_hide();
+        if self.pressed.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.dragging = false;
+        self.hovered = None;
+        self.fan_hover = None;
+        self.label_alpha = 0.0;
+        self.hidden = true;
+        self.hide = 1.0; // it comes back sliding up from below the edge
+        self.drawn.clear();
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            // game mode: poll slowly until the fullscreen app goes away
+            SetTimer(self.hwnd, TIMER_REFRESH, 3000, None);
+        }
+        self.awake = false;
+        self.surface = None; // its pixels are big; it comes back on the next frame
+    }
+
+    /// Put the dock's window back on screen (slid as far as `hide` says), above everything.
+    fn reveal(&mut self) {
+        self.hidden = false;
+        self.drawn.clear();
+        unsafe {
+            SetTimer(self.hwnd, TIMER_REFRESH, 700, None);
+        }
+        // refreshes were skipped while it was away: its windows and running dots may be seconds old
+        self.refresh(false);
+        self.wake();
+        // draw it where it is now before showing it: the window still holds the picture it was hidden with
+        self.frame();
+        if self.hidden {
+            return; // the frame put it away again (nothing kept it up)
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // a full-screen window may be topmost itself (a video player kept on top): go above it
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        crate::ensure_no_activate(self.hwnd);
+    }
+
+    /// The dock is away under a full-screen app: bring it up once the pointer has rested on the bottom edge of
+    /// this screen for FS_DWELL. Not while a mouse button is held (a drag that ends at the edge), not while the
+    /// app has hidden or confined the pointer (a game steering with it), and never over exclusive full screen.
+    fn fs_edge_poll(&mut self) {
+        if !(self.fullscreen && self.cfg.fullscreen_reveal) {
+            return;
+        }
+        if !(self.at_bottom_edge() && pointer_free()) {
+            self.fs_edge_since = None;
+            return;
+        }
+        let since = *self.fs_edge_since.get_or_insert_with(Instant::now);
+        if since.elapsed().as_secs_f64() < FS_DWELL {
+            return;
+        }
+        self.fs_edge_since = None;
+        if shell::exclusive_fullscreen() {
+            return;
+        }
+        self.last_near = Instant::now();
+        self.reveal();
     }
 
     // -------------------------------------------------------------- items
@@ -1092,9 +1273,13 @@ impl Dock {
             if initial {
                 it.presence = 1.0;
             }
-            if it.launching && (it.wins.len() > it.wins_at_launch || it.launch_started.elapsed().as_secs_f64() > 10.0) {
+            // an app asked for another window may be one that only ever has one: it stops bouncing sooner
+            let patience = if it.wins_at_launch > 0 { 2.5 } else { 10.0 };
+            if it.launching && (it.wins.len() > it.wins_at_launch || it.launch_started.elapsed().as_secs_f64() > patience) {
                 it.launching = false;
             }
+            let now: Vec<isize> = it.wins.iter().map(|w| w.hwnd.0 as isize).collect();
+            update_ring(&mut it.ring, &now);
         }
         // items that vanished shrink away in place before they are dropped
         for (i, key) in old_order.iter().enumerate() {
@@ -1255,7 +1440,7 @@ impl Dock {
     }
 
     fn on_down(&mut self) {
-        crate::fan::hide();
+        previews_hide();
         let p = self.cursor();
         self.press_pt = p;
         self.pressed = self.item_at(p.0).map(|i| self.items[i].key.clone());
@@ -1323,7 +1508,45 @@ impl Dock {
         if my < 0.0 || my > self.win_h + 2.0 || self.item_at(mx) != Some(idx) {
             return None;
         }
+        // Shift+click on a running app: another window of it, as on the Windows taskbar
+        if shift_down() && self.items[idx].is_app() && self.items[idx].running() {
+            self.open_new_window(idx);
+            return None;
+        }
         self.click(idx)
+    }
+
+    /// The app under the pointer, on its icon or on the plate below it (where the context menu finds it too).
+    fn app_under_pointer(&self) -> Option<usize> {
+        let (mx, my) = self.cursor();
+        let on_plate = my >= self.win_h - BOTTOM_GAP - self.plate_h() - 4.0;
+        self.item_at(mx)
+            .filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - BOTTOM_GAP - PAD - self.items[i].size - 4.0))
+            .filter(|&i| self.items[i].is_app() && !self.items[i].leaving)
+    }
+
+    /// Another window of the app (middle click, Shift+click, "New Window" in its menu): its own new-window
+    /// switch, the relaunch command its window names, or simply started again (shell::new_window). An app that
+    /// is not running is just opened. The icon bounces until the window is there.
+    fn open_new_window(&mut self, i: usize) {
+        previews_hide();
+        let it = &mut self.items[i];
+        let started = if it.running() {
+            let profile = it.profile_directory.clone().or_else(|| it.wins.iter().find_map(|w| w.profile_directory.clone()));
+            let relaunch = it.wins.iter().find_map(|w| w.relaunch.clone());
+            shell::new_window(it.exe.as_deref(), it.launch.as_deref(), relaunch.as_deref(), profile.as_deref())
+        } else if let Some(l) = it.launch.clone() {
+            shell::launch(&l);
+            true
+        } else {
+            false
+        };
+        if started {
+            it.launching = true;
+            it.launch_started = Instant::now();
+            it.wins_at_launch = it.wins.len();
+        }
+        self.wake();
     }
 
     fn click(&mut self, i: usize) -> Option<Act> {
@@ -1360,6 +1583,18 @@ impl Dock {
         }
         // a just-minimized last window can still be "foreground" while iconic: that one wants restoring
         if !unsafe { IsIconic(fg) }.as_bool() && it.wins.iter().any(|w| w.hwnd == fg) {
+            // the app is in front and has more windows: the click goes to the next one, round and round (one
+            // that is minimized comes out of the icon); "Minimize All" is in the menu
+            if self.cfg.click_cycles && it.wins.len() >= 2 {
+                let alive = |h: isize| unsafe { IsWindow(HWND(h as *mut _)) }.as_bool();
+                if let Some(next) = next_in_ring(&it.ring, fg.0 as isize, alive).map(|h| HWND(h as *mut _)) {
+                    if unsafe { IsIconic(next) }.as_bool() {
+                        return Some(Act::Restore { front: next, minimized: vec![next] });
+                    }
+                    shell::activate(next);
+                    return None;
+                }
+            }
             return Some(Act::Minimize { fg, wins: it.wins.iter().map(|w| w.hwnd).collect() });
         }
         let minimized: Vec<HWND> = it.wins.iter().map(|w| w.hwnd).filter(|&h| unsafe { IsIconic(h) }.as_bool()).collect();
@@ -1408,7 +1643,7 @@ impl Dock {
     }
 
     fn context_menu(&mut self) -> Option<Act> {
-        crate::fan::hide();
+        previews_hide();
         let (mx, my) = self.cursor();
         let on_plate = my >= self.win_h - BOTTOM_GAP - self.plate_h() - 4.0;
         let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - BOTTOM_GAP - PAD - self.items[i].size - 4.0));
@@ -1426,6 +1661,9 @@ impl Dock {
             EmptyTrash,
             Activate(HWND),
             Launch,
+            NewWindow,
+            ShowAll,
+            MinimizeAll,
             Unpin,
             Keep,
             Explorer,
@@ -1490,8 +1728,16 @@ impl Dock {
                     if it.running() {
                         add(Entry::Sep, None);
                     }
-                    if it.launch.is_some() {
-                        add(Entry::item(if it.running() { "New Window" } else { "Open" }), Some(Do::Launch));
+                    if it.running() {
+                        add(Entry::item("New Window").gesture("Shift+Click"), Some(Do::NewWindow));
+                    } else if it.launch.is_some() {
+                        add(Entry::item("Open"), Some(Do::Launch));
+                    }
+                    if it.wins.len() >= 2 {
+                        add(Entry::item("Show All Windows"), Some(Do::ShowAll));
+                        add(Entry::item("Minimize All"), Some(Do::MinimizeAll));
+                        add(Entry::item("Close All Windows"), Some(Do::QuitApp));
+                        add(Entry::Sep, None);
                     }
                     if !it.pinned() && !it.running() && self.cfg.recent.iter().any(|r| r["Key"] == it.key.as_str()) {
                         add(Entry::item("Remove from Recents"), Some(Do::ForgetRecent));
@@ -1546,6 +1792,36 @@ impl Dock {
                 if let Some(l) = self.items[i].launch.clone() {
                     shell::launch(&l);
                 }
+            }
+            Do::NewWindow => self.open_new_window(i),
+            Do::ShowAll => {
+                // the ones on screen come up together, in the order they are in; minimized ones follow out of the icon
+                let wins: Vec<HWND> = self.items[i].wins.iter().map(|w| w.hwnd).collect();
+                let iconic = |h: &HWND| unsafe { IsIconic(*h) }.as_bool();
+                for h in wins.iter().rev().filter(|h| !iconic(h)) {
+                    shell::raise(*h);
+                }
+                let minimized: Vec<HWND> = wins.iter().copied().filter(iconic).collect();
+                let front = wins.iter().copied().find(|h| !iconic(h)).or(minimized.first().copied())?;
+                if minimized.is_empty() {
+                    shell::activate(front);
+                    return None;
+                }
+                return Some(Act::Restore { front, minimized });
+            }
+            Do::MinimizeAll => {
+                let wins: Vec<HWND> = self.items[i].wins.iter().map(|w| w.hwnd).collect();
+                let front = self.last_app;
+                if wins.contains(&front) && !unsafe { IsIconic(front) }.as_bool() {
+                    // the app is in front: each window flies into the icon. The genie takes the front one's picture
+                    // off the screen, so let the menu that was just over it get off the screen first
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                    }
+                    return Some(Act::Minimize { fg: front, wins });
+                }
+                crate::genie::minimize_all(&wins);
             }
             Do::Unpin => self.unpin(i),
             Do::Keep => self.keep(i),
@@ -1789,12 +2065,15 @@ impl Dock {
         }
 
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
-        if self.cfg.auto_hide {
-            if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open() {
+        // up over a full-screen app, the dock slides away again like an auto-hiding one, whatever the setting
+        let slides = self.cfg.auto_hide || self.fullscreen;
+        let mut show = true;
+        if slides {
+            if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || previews_open() {
                 self.last_near = now;
             }
             // linger a moment after the pointer leaves, like macOS
-            let show = now < self.peek_until || now_secs(now, self.last_near) < self.cfg.hide_delay_ms / 1000.0;
+            show = (now < self.peek_until && !self.fullscreen) || now_secs(now, self.last_near) < self.cfg.hide_delay_ms / 1000.0;
             self.hide = approach(self.hide, if show { 0.0 } else { 1.0 }, kh);
         } else {
             self.hide = approach(self.hide, 0.0, kh);
@@ -1839,6 +2118,7 @@ impl Dock {
         self.plate_left = (self.win_w - self.plate_w) / 2.0;
 
         // place icons left to right
+        let dots_on = self.cfg.window_dots;
         self.hovered = None;
         self.seps.clear();
         let mut x = self.plate_left + PAD_X;
@@ -1870,6 +2150,11 @@ impl Dock {
             let want = if it.running() { 1.0 } else { 0.0 };
             it.dot = approach(it.dot, want, kp);
             if it.dot != want {
+                settled = false;
+            }
+            let dots = if dots_on { it.wins.len().clamp(1, MAX_DOTS) as f64 } else { 1.0 };
+            it.dots = approach(it.dots, dots, kp);
+            if it.dots != dots {
                 settled = false;
             }
             if hovering && !self.dragging && mx >= x - gap / 2.0 && mx < x + size * it.wide + gap / 2.0 {
@@ -1924,7 +2209,7 @@ impl Dock {
                 }
             }
         }
-        let want = if self.hovered.is_some() && !self.menu_up && !crate::fan::is_open() { 1.0 } else { 0.0 };
+        let want = if self.hovered.is_some() && !self.menu_up && !previews_open() { 1.0 } else { 0.0 };
         self.label_alpha = approach(self.label_alpha, want, 1.0 - (-dt * 22.0).exp());
         if self.label_alpha != want {
             settled = false;
@@ -1932,8 +2217,14 @@ impl Dock {
 
         self.render(plate_top, plate_bottom);
 
+        // slid all the way out under a full-screen app: the window goes too, so nothing of ours is left over it
+        if self.fullscreen && !show && self.hide >= 1.0 {
+            self.conceal();
+            return;
+        }
         // nothing moving and the pointer is away: stop ticking until something wakes us
-        let hide_target = if self.cfg.auto_hide && now >= self.peek_until && now_secs(now, self.last_near) >= 0.35 { 1.0 } else { 0.0 };
+        let peeking = now < self.peek_until && !self.fullscreen;
+        let hide_target = if slides && !peeking && now_secs(now, self.last_near) >= 0.35 { 1.0 } else { 0.0 };
         if settled && self.hide == hide_target && !hovering && self.items.iter().all(|i| !i.leaving) {
             self.awake = false; // sleep in GetMessage until the pointer, a timer or a launch wakes us
         }
@@ -1963,7 +2254,8 @@ impl Dock {
             }
         }
         let it = &self.items[i];
-        if crate::fan::open_for(&it.key) {
+        let picker = self.cfg.window_preview != "fan";
+        if if picker { crate::picker::open_for(&it.key) } else { crate::fan::open_for(&it.key) } {
             return;
         }
         let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y() + self.slide());
@@ -1972,18 +2264,30 @@ impl Dock {
             left: ((wx + it.x) * d).round() as i32,
             top: ((wy + top) * d).round() as i32,
             right: ((wx + it.x + it.size) * d).round() as i32,
-            bottom: ((wy + top + it.size) * d).round() as i32,
+            bottom: ((wy + plate_bottom - PAD) * d).round() as i32,
         };
-        crate::fan::show(crate::fan::Request {
+        let mut wins: Vec<(isize, String)> = it.wins.iter().map(|w| (w.hwnd.0 as isize, w.title.clone())).collect();
+        if picker {
+            // in the order the windows turned up, so each keeps its place from one look to the next
+            wins.sort_by_key(|w| it.ring.iter().position(|h| *h == w.0).unwrap_or(usize::MAX));
+        }
+        let request = crate::fan::Request {
             key: it.key.clone(),
-            wins: it.wins.iter().map(|w| (w.hwnd.0 as isize, w.title.clone())).collect(),
+            wins,
             icon: it.icon.as_deref().cloned(),
             anchor,
             monitor: self.display.rect,
             scale: d as f32,
             motion: !self.cfg.reduce_motion,
             dock: self.hwnd.0 as isize,
-        });
+        };
+        if picker {
+            crate::fan::hide();
+            crate::picker::show(request);
+        } else {
+            crate::picker::hide();
+            crate::fan::show(request);
+        }
     }
 
     fn frame_key(&self, plate_top: f64, plate_bottom: f64, win_x: f64, win_y: f64, slide: f64, px: (u32, u32)) -> Vec<u64> {
@@ -1999,7 +2303,7 @@ impl Dock {
         for it in &self.items {
             let pressed = self.pressed.as_deref() == Some(it.key.as_str());
             k.extend([
-                f(it.x), f(it.size), f(it.presence), f(it.dot), f(it.bounce_t),
+                f(it.x), f(it.size), f(it.presence), f(it.dot), f(it.dots), f(it.bounce_t),
                 it.attention_bounce as u64 | (pressed as u64) << 1 | (it.badge as u64) << 2,
                 it.icon.as_ref().map_or(0, |i| Rc::as_ptr(i) as u64),
                 it.badge_text.as_ref().map_or(0, |t| t.1.data().as_ptr() as u64),
@@ -2267,18 +2571,24 @@ impl Dock {
             }
             let a = it.dot * it.presence;
             if a > 0.01 {
-                // macOS: a small light dot on dark glass, a dark one on light glass
-                if let Some(c) = PathBuilder::from_circle((ix + it.size / 2.0) as f32, (plate_bottom - 3.5) as f32, 2.2) {
+                // macOS: a small light dot on dark glass, a dark one on light glass. One per window up to three:
+                // as a window opens the dots move apart and the new one fades in beside them (it.dots is eased)
+                let count = it.dots.max(1.0);
+                let radius = 2.2 - 0.25 * (count - 1.0).min(1.0);
+                for k in 0..count.ceil() as usize {
+                    let ak = a * (count - k as f64).clamp(0.0, 1.0);
+                    let dx = (k as f64 - (count - 1.0) / 2.0) * DOT_STEP;
+                    let Some(c) = PathBuilder::from_circle((ix + it.size / 2.0 + dx) as f32, (plate_bottom - 3.5) as f32, radius as f32) else { continue };
                     let mut paint = Paint::default();
                     paint.anti_alias = true;
                     if festive {
                         // Christmas: fairy lights in red, green and gold along the dock (BGRA)
-                        let (b, g, r) = [(0x3A, 0x3A, 0xE8), (0x58, 0xB8, 0x2E), (0x40, 0xC4, 0xF5)][idx % 3];
-                        paint.set_color(Color::from_rgba8(b, g, r, (0xF0 as f64 * a) as u8));
+                        let (b, g, r) = [(0x3A, 0x3A, 0xE8), (0x58, 0xB8, 0x2E), (0x40, 0xC4, 0xF5)][(idx + k) % 3];
+                        paint.set_color(Color::from_rgba8(b, g, r, (0xF0 as f64 * ak) as u8));
                     } else if it.dot_dark {
-                        paint.set_color(Color::from_rgba8(0x22, 0x1C, 0x1C, (0xC0 as f64 * a) as u8));
+                        paint.set_color(Color::from_rgba8(0x22, 0x1C, 0x1C, (0xC0 as f64 * ak) as u8));
                     } else {
-                        paint.set_color(Color::from_rgba8(0xF2, 0xF2, 0xF2, (0xE0 as f64 * a) as u8));
+                        paint.set_color(Color::from_rgba8(0xF2, 0xF2, 0xF2, (0xE0 as f64 * ak) as u8));
                     }
                     pm.fill_path(&c, &paint, FillRule::Winding, base, None);
                 }
@@ -2400,8 +2710,15 @@ impl Dock {
                 shell::activate(h);
             }
             DockEv::Edge => {
-                if !self.hidden && ((self.hide > 0.0 && self.at_bottom_edge()) || (self.hide < 1.0 && !self.awake)) {
+                if self.hidden {
+                    self.fs_edge_poll();
+                } else if (self.hide > 0.0 && self.at_bottom_edge()) || (self.hide < 1.0 && !self.awake) {
                     self.wake();
+                }
+            }
+            DockEv::MiddleUp => {
+                if let Some(i) = self.app_under_pointer() {
+                    self.open_new_window(i);
                 }
             }
             DockEv::Wallpaper => {
@@ -2600,6 +2917,41 @@ fn dot_dark_on(px: &[u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, was_dark: bo
 
 
 #[cfg(test)]
+mod ring_tests {
+    use super::{next_in_ring, update_ring};
+
+    #[test]
+    fn a_click_steps_through_every_window_and_comes_round() {
+        let ring = [10, 20, 30];
+        let all = |_| true;
+        assert_eq!(next_in_ring(&ring, 10, all), Some(20));
+        assert_eq!(next_in_ring(&ring, 20, all), Some(30));
+        assert_eq!(next_in_ring(&ring, 30, all), Some(10));
+        // a window that closed since the last refresh is stepped over
+        assert_eq!(next_in_ring(&ring, 10, |h| h != 20), Some(30));
+        // nothing else left, or the window in front is not one of them: no step
+        assert_eq!(next_in_ring(&ring, 10, |h| h == 10), None);
+        assert_eq!(next_in_ring(&ring, 99, all), None);
+        assert_eq!(next_in_ring(&[10], 10, all), None);
+    }
+
+    #[test]
+    fn the_ring_keeps_its_order_when_focus_reshuffles_the_windows() {
+        let mut ring = Vec::new();
+        update_ring(&mut ring, &[3, 2, 1]);
+        assert_eq!(ring, [3, 2, 1]);
+        // focus moved (z-order changed): same order
+        update_ring(&mut ring, &[1, 3, 2]);
+        assert_eq!(ring, [3, 2, 1]);
+        // one closed, one opened: the new one goes last
+        update_ring(&mut ring, &[4, 1, 3]);
+        assert_eq!(ring, [3, 1, 4]);
+        update_ring(&mut ring, &[]);
+        assert!(ring.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod dot_tests {
     #[test]
     fn running_dot_follows_the_glass_under_it() {
@@ -2671,7 +3023,7 @@ mod item_identity_tests {
     fn window(aumid: Option<&str>, exe: Option<&str>) -> AppWindow {
         AppWindow {
             hwnd: HWND::default(), pid: 1,
-            exe: exe.map(str::to_string), aumid: aumid.map(str::to_string), window_aumid: aumid.map(str::to_string), profile_directory: None, title: String::new(),
+            exe: exe.map(str::to_string), aumid: aumid.map(str::to_string), window_aumid: aumid.map(str::to_string), profile_directory: None, relaunch: None, title: String::new(),
         }
     }
 

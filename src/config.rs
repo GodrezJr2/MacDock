@@ -72,6 +72,17 @@ pub struct Config {
     pub language: String,
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
     pub launchpad_style: String,
+    /// While a full-screen app is in front (a browser in F11, a video, a borderless game), resting the pointer on
+    /// the bottom edge slides the dock up over it, as on macOS. Off: the dock stays away until that app leaves.
+    pub fullscreen_reveal: bool,
+    /// What hovering an app with several windows shows: "picker" (a row of live previews with titles and close
+    /// buttons, the default) or "fan" (the hand of cards).
+    pub window_preview: String,
+    /// An app with two windows gets two running dots, with three or more three (off: always one, as on macOS).
+    pub window_dots: bool,
+    /// Clicking the icon of the app in front goes to its next window when it has several (off: the click
+    /// minimizes them all, as it does for an app with one window).
+    pub click_cycles: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
@@ -176,6 +187,10 @@ impl Default for Config {
             live_glass: true,
             language: "auto".into(),
             launchpad_style: "apps".into(),
+            fullscreen_reveal: true,
+            window_preview: "picker".into(),
+            window_dots: true,
+            click_cycles: true,
             extra: Map::new(),
         }
     }
@@ -235,6 +250,9 @@ impl Config {
         // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
+        b("FullscreenReveal", &mut c.fullscreen_reveal);
+        b("WindowDots", &mut c.window_dots);
+        b("ClickCycles", &mut c.click_cycles);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -257,6 +275,11 @@ impl Config {
         if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
             if ["apps", "classic"].contains(&l.as_str()) {
                 c.launchpad_style = l;
+            }
+        }
+        if let Some(l) = v.remove("WindowPreview").and_then(|x| x.as_str().map(String::from)) {
+            if ["picker", "fan"].contains(&l.as_str()) {
+                c.window_preview = l;
             }
         }
         if let Some(Value::Array(r)) = v.remove("Recent") {
@@ -332,6 +355,10 @@ impl Config {
             "LiveGlass": self.live_glass,
             "Language": self.language,
             "LaunchpadStyle": self.launchpad_style,
+            "FullscreenReveal": self.fullscreen_reveal,
+            "WindowPreview": self.window_preview,
+            "WindowDots": self.window_dots,
+            "ClickCycles": self.click_cycles,
         });
         if let Value::Object(f) = fields {
             m.extend(f);
@@ -385,6 +412,29 @@ pub fn save_key(key: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_and_fullscreen_settings_default_on_and_round_trip() {
+        // a config written before these existed (every 0.7.0 one) gets the defaults and keeps everything else
+        let old = Config::from_value(Some(json!({ "AutoHide": true, "IconSize": 48.0, "AppsInDock": true }))).unwrap();
+        assert!(old.fullscreen_reveal && old.window_dots && old.click_cycles);
+        assert_eq!(old.window_preview, "picker");
+        assert!(old.auto_hide);
+        assert_eq!(old.icon_size, 48.0);
+        let saved = old.to_value();
+        assert_eq!(saved["FullscreenReveal"], Value::Bool(true));
+        assert_eq!(saved["WindowPreview"], Value::String("picker".into()));
+
+        let set = Config::from_value(Some(json!({
+            "FullscreenReveal": false, "WindowPreview": "fan", "WindowDots": false, "ClickCycles": false, "AppsInDock": true,
+        }))).unwrap();
+        assert!(!set.fullscreen_reveal && !set.window_dots && !set.click_cycles);
+        assert_eq!(set.window_preview, "fan");
+        assert_eq!(set.to_value()["WindowPreview"], Value::String("fan".into()));
+        // a value this build does not know falls back to the default instead of breaking the hover
+        let odd = Config::from_value(Some(json!({ "WindowPreview": "grid", "AppsInDock": true }))).unwrap();
+        assert_eq!(odd.window_preview, "picker");
+    }
 
     #[test]
     fn secondary_docks_default_true_and_round_trip() {

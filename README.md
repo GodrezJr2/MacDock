@@ -45,6 +45,8 @@ Same laptop, same wallpaper, a minute apart.
 | **Liquid Glass dock** | The plate shows the real windows behind it (live capture), bent at the rim like macOS 26, not a blurred wallpaper copy |
 | **Alt+Tab like Cmd+Tab** | One icon per app, most recent first, on a dark frosted panel. A quick tap flips to the previous app without the panel |
 | **Drop files, widgets, recents** | Files dropped on an app icon open in it, on the Trash they are recycled; desktop widgets; the last 3 apps and a Downloads stack by the Trash |
+| **Several windows of one app** | A dot per window under the icon. Rest on it for a row of live previews: click one to go to it, × (or a middle click) to close it. Click the icon to step through the windows; middle click or Shift+click it for a new window; its menu has New Window, Show All Windows, Minimize All and Close All Windows |
+| **Dock over full-screen apps** | Rest the pointer on the bottom edge and the dock slides up over a browser in F11 or a full-screen video, then away again when you leave |
 
 <img src="docs/switcher.jpg" alt="The Alt+Tab switcher: Terminal, Task Manager, Discord (selected), File Explorer and Chrome on a dark frosted panel" width="100%">
 
@@ -150,6 +152,11 @@ notification-area icons (Discord, Steam, …).
 - Dock and menu bar are real **AppBars**: maximized windows stop at them.
 - A fullscreen game hides both, puts the render loop to sleep and removes the mouse hook. On the
   author's laptop that measured 0.00% CPU and a 17 MB working set while a game was in front.
+- Over a full-screen app that is a window (a browser in F11, a full-screen video, a borderless game), resting
+  the pointer on the bottom edge for a quarter of a second slides the dock up over it, as on macOS; it slides
+  away again when the pointer leaves. The app keeps the focus and the dock's window is only there while it is
+  up. It never comes up over exclusive full screen (a Direct3D game that owns the display), while a mouse button
+  is held, or while the app has hidden or confined the pointer. `FullscreenReveal` turns it off.
 - Idle on the desktop: 0.03% of the CPU (about 1% of one core) and about 117 MB private memory. Most of that
   memory is the one Direct3D device the live Liquid Glass and the GPU genie share (the Intel iGPU driver alone
   reserves ~50 MB for it); the 13 MB of 0.1 had no live glass. Nothing redraws unless something is moving
@@ -212,6 +219,11 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `DownloadsFolder` | your Downloads | Folder the stack lists, if it is not the Windows Downloads folder |
 | `ShowRecents` | `true` | The last 3 apps you quit, after a divider |
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
+| `FullscreenReveal` | `true` | Resting the pointer on the bottom edge brings the dock up over a full-screen app |
+| `WindowFan` | `true` | Resting on an app with two or more windows shows them above its icon |
+| `WindowPreview` | `"picker"` | How they are shown: `"picker"` (a row of live previews with titles and close buttons) or `"fan"` (the hand of cards) |
+| `WindowDots` | `true` | A running dot per window, up to three (off = always one) |
+| `ClickCycles` | `true` | Clicking the icon of the app in front goes to its next window (off = it minimizes them all) |
 | `IconOverrides` | `{}` | Item → image or exe used as its icon (set with right-click → Change Icon…) |
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
 | `ClaudeUsageOAuth` | `false` | Read Claude's real 5-hour / weekly limits from `api.anthropic.com/api/oauth/usage` with the login in `~/.claude/.credentials.json` |

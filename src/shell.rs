@@ -278,6 +278,8 @@ pub struct AppWindow {
     pub aumid: Option<String>,
     pub window_aumid: Option<String>,
     pub profile_directory: Option<String>,
+    /// the command the window says starts another one like it (System.AppUserModel.RelaunchCommand)
+    pub relaunch: Option<String>,
     pub title: String,
 }
 
@@ -391,7 +393,7 @@ impl Shell {
                     }
                 }
                 let profile_directory = window_relaunch.as_deref().and_then(profile_directory);
-                out.push(AppWindow { hwnd: h, pid, exe, aumid, window_aumid: waumid, profile_directory, title });
+                out.push(AppWindow { hwnd: h, pid, exe, aumid, window_aumid: waumid, profile_directory, relaunch: window_relaunch, title });
             }
         }
         self.idents.retain(|k, _| seen.contains(k));
@@ -525,8 +527,139 @@ pub fn copy_text(s: &str) -> bool {
     }
 }
 
+/// The switch that makes an app open another window instead of going to the one it has, by exe file name. Browsers
+/// and editors hand a second start over to the running copy, and only this says "a new window" for sure.
+fn new_window_switch(exe: &str) -> Option<&'static str> {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_ascii_lowercase();
+    match name.as_str() {
+        "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" | "opera.exe" | "chromium.exe" | "thorium.exe" | "helium.exe" | "arc.exe"
+        | "comet.exe" | "dia.exe" => Some("--new-window"),
+        "firefox.exe" | "librewolf.exe" | "waterfox.exe" | "floorp.exe" | "zen.exe" | "thunderbird.exe" => Some("-new-window"),
+        "code.exe" | "code - insiders.exe" | "vscodium.exe" | "cursor.exe" | "windsurf.exe" | "antigravity.exe" | "kiro.exe" | "trae.exe"
+        | "positron.exe" => Some("--new-window"),
+        _ => None,
+    }
+}
+
+/// A command line split into its program and the rest ("C:\a b\x.exe" --flag → the path, "--flag").
+fn split_command(cmd: &str) -> Option<(String, String)> {
+    let cmd = cmd.trim();
+    if let Some(rest) = cmd.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some((rest[..end].to_string(), rest[end + 1..].trim().to_string()));
+    }
+    // unquoted: the program ends at ".exe", else at the first space
+    let lower = cmd.to_ascii_lowercase();
+    let end = lower.find(".exe ").map(|i| i + 4).or_else(|| cmd.find(' ')).unwrap_or(cmd.len());
+    let exe = cmd[..end].trim();
+    (!exe.is_empty()).then(|| (exe.to_string(), cmd[end..].trim().to_string()))
+}
+
+fn run(exe: &str, args: &str) {
+    unsafe {
+        let (open, e, a) = (wide("open"), wide(exe), wide(args));
+        ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(e.as_ptr()), PCWSTR(a.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// How another window of a running app gets opened (the first that applies).
+#[derive(Debug, PartialEq)]
+pub enum NewWindow {
+    /// the app's exe with its new-window switch (and the browser profile the window is in)
+    Switch(String, String),
+    /// what the window itself says relaunches it, as the taskbar does on a middle click
+    Relaunch(String, String),
+    /// start it again the way the dock launches it: packaged apps, Explorer, and anything that opens a window
+    /// per start (a second start of a single-instance app only brings its window up; nothing can do more)
+    Launch(String),
+}
+
+/// Decide how to open another window of an app from what the dock knows about it.
+pub fn new_window_plan(exe: Option<&str>, launch: Option<&str>, relaunch: Option<&str>, profile: Option<&str>) -> Option<NewWindow> {
+    // a web app installed from a browser runs in the browser's exe: its window relaunches as the app, not as a
+    // browser window
+    let web_app = relaunch.is_some_and(|r| r.contains("--app-id=") || r.contains("--app="));
+    if let Some((e, sw)) = exe.filter(|_| !web_app).and_then(|e| new_window_switch(e).map(|sw| (e, sw))) {
+        let args = match profile.map(String::from).or_else(|| relaunch.and_then(profile_directory)) {
+            Some(p) => format!("{sw} --profile-directory=\"{p}\""),
+            None => sw.to_string(),
+        };
+        return Some(NewWindow::Switch(e.to_string(), args));
+    }
+    if let Some((e, a)) = relaunch.and_then(split_command) {
+        return Some(NewWindow::Relaunch(e, a));
+    }
+    launch.or(exe).map(|l| NewWindow::Launch(l.to_string()))
+}
+
+/// Open another window of a running app. False when there is nothing to start.
+pub fn new_window(exe: Option<&str>, launch: Option<&str>, relaunch: Option<&str>, profile: Option<&str>) -> bool {
+    match new_window_plan(exe, launch, relaunch, profile) {
+        Some(NewWindow::Switch(e, a)) | Some(NewWindow::Relaunch(e, a)) => run(&e, &a),
+        Some(NewWindow::Launch(l)) => self::launch(&l),
+        None => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod new_window_tests {
+    use super::*;
+
+    #[test]
+    fn browsers_and_editors_get_their_switch_and_keep_the_profile() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert_eq!(new_window_plan(Some(chrome), Some(r"shell:AppsFolder\Chrome"), None, None), Some(NewWindow::Switch(chrome.into(), "--new-window".into())));
+        // the window's relaunch command names its profile: the new window opens in the same one
+        let relaunch = format!("\"{chrome}\" --profile-directory=\"Profile 1\"");
+        assert_eq!(
+            new_window_plan(Some(chrome), None, Some(&relaunch), None),
+            Some(NewWindow::Switch(chrome.into(), "--new-window --profile-directory=\"Profile 1\"".into()))
+        );
+        // a pinned profile shortcut wins over what the window says
+        assert_eq!(
+            new_window_plan(Some(chrome), None, Some(&relaunch), Some("Default")),
+            Some(NewWindow::Switch(chrome.into(), "--new-window --profile-directory=\"Default\"".into()))
+        );
+        let code = r"C:\Users\x\AppData\Local\Programs\Microsoft VS Code\Code.exe";
+        assert_eq!(new_window_plan(Some(code), None, None, None), Some(NewWindow::Switch(code.into(), "--new-window".into())));
+        let fx = r"C:\Program Files\Mozilla Firefox\firefox.exe";
+        assert_eq!(new_window_plan(Some(fx), None, None, None), Some(NewWindow::Switch(fx.into(), "-new-window".into())));
+    }
+
+    #[test]
+    fn other_apps_relaunch_or_start_again() {
+        // an app that names its own relaunch command is started with it
+        assert_eq!(
+            new_window_plan(Some(r"C:\App\app.exe"), Some(r"C:\App\app.exe"), Some(r#""C:\App\launcher.exe" --app-id=abc"#), None),
+            Some(NewWindow::Relaunch(r"C:\App\launcher.exe".into(), "--app-id=abc".into()))
+        );
+        // a web app installed from Chrome keeps its own relaunch command
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let pwa = r#""C:\Program Files\Google\Chrome\Application\chrome_proxy.exe" --profile-directory=Default --app-id=abcdef"#;
+        assert_eq!(
+            new_window_plan(Some(chrome), None, Some(pwa), None),
+            Some(NewWindow::Relaunch(r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe".into(), "--profile-directory=Default --app-id=abcdef".into()))
+        );
+        // Explorer and packaged apps: launched again through the shell, as the dock opens them
+        let explorer = r"shell:AppsFolder\Microsoft.Windows.Explorer";
+        assert_eq!(new_window_plan(Some(r"C:\Windows\explorer.exe"), Some(explorer), None, None), Some(NewWindow::Launch(explorer.into())));
+        // only the exe is known: start it again
+        assert_eq!(new_window_plan(Some(r"C:\Windows\notepad.exe"), None, None, None), Some(NewWindow::Launch(r"C:\Windows\notepad.exe".into())));
+        assert_eq!(new_window_plan(None, None, None, None), None);
+    }
+
+    #[test]
+    fn command_lines_split_at_the_program() {
+        assert_eq!(split_command(r#""C:\a b\x.exe" --flag 1"#), Some((r"C:\a b\x.exe".into(), "--flag 1".into())));
+        assert_eq!(split_command(r"C:\a b\x.exe --flag"), Some((r"C:\a b\x.exe".into(), "--flag".into())));
+        assert_eq!(split_command(r"C:\tools\x.exe"), Some((r"C:\tools\x.exe".into(), String::new())));
+        assert_eq!(split_command("   "), None);
+    }
+}
+
 /// Raises a window without waiting on its app (BringWindowToTop would, and blocks on a hung one).
-fn raise(h: HWND) {
+pub fn raise(h: HWND) {
     unsafe {
         let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
@@ -624,6 +757,14 @@ pub fn exe_name(pid: u32) -> Option<String> {
         let path = from_wide(&buf[..n as usize]);
         ok.then(|| path.rsplit('\\').next().unwrap_or(&path).to_string())
     }
+}
+
+/// A Direct3D app owns the screen in exclusive full-screen mode (a game, not a borderless window or a browser in
+/// F11, which Windows reports as merely "busy"). Nothing can be drawn over that, and showing a window there can
+/// throw the game out of the mode, so the dock never comes up over it.
+pub fn exclusive_fullscreen() -> bool {
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 pub fn window_pid(h: HWND) -> u32 {
