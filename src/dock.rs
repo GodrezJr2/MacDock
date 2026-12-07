@@ -268,6 +268,8 @@ struct Item {
     trash: bool,
     stack: bool,       // the Downloads stack
     batteries: bool,   // the wireless batteries tile (wireless.rs)
+    /// a pinned folder (Documents): a click opens it in Explorer; it has no windows of its own
+    folder: bool,
     /// width in icon widths: 1 for an icon, more for a dock widget (which does not magnify)
     wide: f64,
     sep_before: bool,  // a divider goes before this item
@@ -303,7 +305,7 @@ struct Item {
 impl Item {
     fn new(key: String, name: String, icon: Option<Rc<Pixmap>>, presence: f64) -> Item {
         Item {
-            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(), ring: Vec::new(),
+            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, folder: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(), ring: Vec::new(),
             scale: 1.0, presence, leaving: false, x: 0.0, size: 0.0, bounce_t: 0.0,
             launching: false, launch_started: Instant::now(), wins_at_launch: 0,
             attention: false, attention_bounce: false, attention_started: Instant::now(), attention_last: None,
@@ -1041,6 +1043,10 @@ impl Dock {
                 return Some(Rc::new(t));
             }
         }
+        // a pinned folder shows its own folder icon as it is, like the Downloads stack beside the Trash
+        if exe.is_none() && !spec.to_lowercase().starts_with("shell:") && std::path::Path::new(spec).is_dir() {
+            return shell::icon(spec, px).map(Rc::new);
+        }
         let ask = if self.cfg.icon_tiles { 256 } else { px };
         let raw = shell::icon(spec, ask).or_else(|| exe.and_then(|e| shell::icon(e, ask)))?;
         if self.cfg.icon_tiles {
@@ -1076,6 +1082,8 @@ impl Dock {
             let (shortcut_aumid, profile) = shell::shortcut_identity(spec);
             it.aumid = shortcut_aumid.or(it.aumid);
             it.profile_directory = profile;
+        } else if std::path::Path::new(spec).is_dir() {
+            it.folder = true;
         } else {
             it.exe = Some(spec.to_string());
         }
@@ -1530,23 +1538,36 @@ impl Dock {
     /// is not running is just opened. The icon bounces until the window is there.
     fn open_new_window(&mut self, i: usize) {
         previews_hide();
+        if !self.items[i].running() {
+            self.launch_item(i);
+            return;
+        }
         let it = &mut self.items[i];
-        let started = if it.running() {
-            let profile = it.profile_directory.clone().or_else(|| it.wins.iter().find_map(|w| w.profile_directory.clone()));
-            let relaunch = it.wins.iter().find_map(|w| w.relaunch.clone());
-            shell::new_window(it.exe.as_deref(), it.launch.as_deref(), relaunch.as_deref(), profile.as_deref())
-        } else if let Some(l) = it.launch.clone() {
-            shell::launch(&l);
-            true
-        } else {
-            false
-        };
-        if started {
+        let profile = it.profile_directory.clone().or_else(|| it.wins.iter().find_map(|w| w.profile_directory.clone()));
+        let relaunch = it.wins.iter().find_map(|w| w.relaunch.clone());
+        if shell::new_window(it.exe.as_deref(), it.launch.as_deref(), relaunch.as_deref(), profile.as_deref()) {
             it.launching = true;
             it.launch_started = Instant::now();
             it.wins_at_launch = it.wins.len();
         }
         self.wake();
+    }
+
+    /// Start an item that is not running. Its icon bounces until its window is there; a folder opens in
+    /// Explorer and never gets a window of its own, so it hops once.
+    fn launch_item(&mut self, i: usize) -> bool {
+        let it = &mut self.items[i];
+        let Some(l) = it.launch.clone() else { return false };
+        shell::launch(&l);
+        if it.folder {
+            it.bounce_t = 0.001;
+        } else {
+            it.launching = true;
+            it.launch_started = Instant::now();
+            it.wins_at_launch = 0;
+        }
+        self.wake();
+        true
     }
 
     fn click(&mut self, i: usize) -> Option<Act> {
@@ -1567,15 +1588,11 @@ impl Dock {
         if it.launch.as_deref() == Some(APPS_ITEM) {
             return Some(Act::OpenLaunchpad);
         }
-        let it = &mut self.items[i];
-        if !it.running() {
-            let l = it.launch.clone()?;
-            shell::launch(&l);
-            it.launching = true;
-            it.launch_started = Instant::now();
-            it.wins_at_launch = 0;
+        if !self.items[i].running() {
+            self.launch_item(i);
             return None;
         }
+        let it = &mut self.items[i];
         // the app the user was in, even if the dock itself somehow got focus
         let mut fg = unsafe { GetForegroundWindow() };
         if shell::window_pid(fg) == std::process::id() {
@@ -1941,7 +1958,7 @@ impl Dock {
             crate::dropfiles::recycle(files);
             return;
         }
-        if it.stack || it.batteries || it.launch.as_deref() == Some(APPS_ITEM) {
+        if it.stack || it.batteries || it.folder || it.launch.as_deref() == Some(APPS_ITEM) {
             return;
         }
         let aumid = it.aumid.clone().or_else(|| {
@@ -2168,7 +2185,7 @@ impl Dock {
             use crate::dropfiles::Zone;
             let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y() + self.slide());
             let zones = self.items.iter()
-                .filter(|it| !it.leaving && !it.stack && (it.trash || it.launch.is_some() || it.exe.is_some() || it.aumid.is_some()))
+                .filter(|it| !it.leaving && !it.stack && !it.folder && (it.trash || it.launch.is_some() || it.exe.is_some() || it.aumid.is_some()))
                 .map(|it| {
                     let g = gap / 2.0;
                     (

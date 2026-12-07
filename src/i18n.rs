@@ -254,6 +254,7 @@ fn id(s: &str) -> Option<&'static str> {
         "A dot for each window" => "Satu titik untuk tiap jendela",
         "Click cycles through an app's windows" => "Klik berpindah antar jendela app",
         "Show dock over full-screen apps" => "Tampilkan dock di atas app layar penuh",
+        "Menu bar over full-screen apps" => "Menu bar tetap tampil di atas app layar penuh",
         "Show All Windows" => "Tampilkan Semua Jendela",
         "Minimize All" => "Minimalkan Semua",
         "Close All Windows" => "Tutup Semua Jendela",

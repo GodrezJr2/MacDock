@@ -52,6 +52,7 @@ pub enum Key {
     WindowPreview,
     WindowDots,
     ClickCycles,
+    MenuBarFullscreen,
 }
 
 pub enum Change {
@@ -134,6 +135,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::FullscreenReveal => Some(&mut c.fullscreen_reveal),
         Key::WindowDots => Some(&mut c.window_dots),
         Key::ClickCycles => Some(&mut c.click_cycles),
+        Key::MenuBarFullscreen => Some(&mut c.menu_bar_fullscreen),
         Key::Snow => Some(&mut c.snow),
         Key::AutoHide => Some(&mut c.auto_hide),
         Key::Recents => Some(&mut c.show_recents),
@@ -247,6 +249,7 @@ fn desktop_rows() -> Vec<Row> {
     vec![
         Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar"),
         Row::Switch(Key::MenuBar, "Menu bar"),
+        Row::Switch(Key::MenuBarFullscreen, "Menu bar over full-screen apps"),
         Row::Switch(Key::BatteryPct, "Battery percentage"),
         Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"),
         Row::Switch(Key::AiUsage, "AI usage in the menu bar"),
@@ -444,6 +447,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::FullscreenReveal => b(c.fullscreen_reveal),
         Key::WindowDots => b(c.window_dots),
         Key::ClickCycles => b(c.click_cycles),
+        Key::MenuBarFullscreen => b(c.menu_bar_fullscreen),
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -486,12 +490,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 35] = [
+const ALL: [Key; 36] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass,
-    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles,
+    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
 fn id_of(k: Key) -> u32 {

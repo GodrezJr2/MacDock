@@ -83,6 +83,10 @@ pub struct Config {
     /// Clicking the icon of the app in front goes to its next window when it has several (off: the click
     /// minimizes them all, as it does for an app with one window).
     pub click_cycles: bool,
+    /// The menu bar stays where it is, on top, while a full-screen app is in front (off, the default: it goes
+    /// away with the dock until that app leaves). Exclusive full screen, which nothing can be drawn over, still
+    /// sends it away.
+    pub menu_bar_fullscreen: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
@@ -191,6 +195,7 @@ impl Default for Config {
             window_preview: "picker".into(),
             window_dots: true,
             click_cycles: true,
+            menu_bar_fullscreen: false, // opt in: a full-screen video keeps the whole screen unless asked
             extra: Map::new(),
         }
     }
@@ -253,6 +258,7 @@ impl Config {
         b("FullscreenReveal", &mut c.fullscreen_reveal);
         b("WindowDots", &mut c.window_dots);
         b("ClickCycles", &mut c.click_cycles);
+        b("MenuBarFullscreen", &mut c.menu_bar_fullscreen);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -359,6 +365,7 @@ impl Config {
             "WindowPreview": self.window_preview,
             "WindowDots": self.window_dots,
             "ClickCycles": self.click_cycles,
+            "MenuBarFullscreen": self.menu_bar_fullscreen,
         });
         if let Value::Object(f) = fields {
             m.extend(f);
@@ -417,7 +424,8 @@ mod tests {
     fn window_and_fullscreen_settings_default_on_and_round_trip() {
         // a config written before these existed (every 0.7.0 one) gets the defaults and keeps everything else
         let old = Config::from_value(Some(json!({ "AutoHide": true, "IconSize": 48.0, "AppsInDock": true }))).unwrap();
-        assert!(old.fullscreen_reveal && old.window_dots && old.click_cycles);
+        assert!(old.fullscreen_reveal && old.window_dots && old.click_cycles && !old.menu_bar_fullscreen);
+        assert!(Config::from_value(Some(json!({ "MenuBarFullscreen": true, "AppsInDock": true }))).unwrap().menu_bar_fullscreen);
         assert_eq!(old.window_preview, "picker");
         assert!(old.auto_hide);
         assert_eq!(old.icon_size, 48.0);

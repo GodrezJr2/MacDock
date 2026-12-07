@@ -19,7 +19,8 @@ Each release on GitHub uses its section from this file as its notes.
   dark glass. Each has its title and a live picture drawn by Windows itself (a video keeps playing in it; a
   minimized window shows the picture taken when it went into the dock). A click brings that window up, out of the
   icon with the genie if it was minimized; the × that shows on the one under the pointer, or a middle click,
-  closes just that window and the row closes up. Windows keep their place in the row from one look to the next.
+  closes just that window and the row closes up, the picker staying open for the next one while the pointer
+  rests where it was. Windows keep their place in the row from one look to the next.
   Settings → Dock → "Windows on hover" switches between these previews and the fan of cards (`WindowPreview`).
 - New windows from the dock: a middle click or Shift+click on a running app, or New Window in its menu, opens
   another window. Browsers and editors get their own switch for it (`--new-window`, in the same browser profile),
@@ -28,6 +29,12 @@ Each release on GitHub uses its section from this file as its notes.
 - An app's menu has Show All Windows (those on screen come forward, minimized ones come out of the icon),
   Minimize All and Close All Windows when it has two or more.
 - A running dot per window, up to three, which move apart as a window opens (`WindowDots`).
+- The menu bar can stay visible, on top, while a full-screen app is in front (a browser in F11, a full-screen
+  video), instead of going away with the dock: Settings → Menu Bar & Desktop → "Menu bar over full-screen
+  apps" (`MenuBarFullscreen`, off by default). There it is drawn on a dark strip of its own with white content:
+  straight on the app, as it sits on the wallpaper, its text would be black on a dark video one moment and white
+  on a bright page the next. A game in exclusive full screen still sends it away.
+- A folder can be pinned to the dock (its path in `Pinned`): it shows its folder icon, and a click opens it.
 
 ### Changed
 - Clicking the icon of the app in front goes to its next window when it has several, round and round, instead

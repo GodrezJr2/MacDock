@@ -150,8 +150,11 @@ notification-area icons (Discord, Steam, …).
 ### It stays out of the way
 
 - Dock and menu bar are real **AppBars**: maximized windows stop at them.
-- A fullscreen game hides both, puts the render loop to sleep and removes the mouse hook. On the
+- A game in exclusive full screen hides both, puts the render loop to sleep and removes the mouse hook. On the
   author's laptop that measured 0.00% CPU and a 17 MB working set while a game was in front.
+- With `MenuBarFullscreen` on, the menu bar stays up, on top, over a full-screen app that is a window (a
+  browser in F11, a full-screen video), on a dark strip of its own so it reads over whatever the app shows.
+  Off (the default), it goes away with the dock until that app leaves.
 - Over a full-screen app that is a window (a browser in F11, a full-screen video, a borderless game), resting
   the pointer on the bottom edge for a quarter of a second slides the dock up over it, as on macOS; it slides
   away again when the pointer leaves. The app keeps the focus and the dock's window is only there while it is
@@ -202,7 +205,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, or `macdock:apps` for the Apps item |
+| `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, a folder (a click opens it), or `macdock:apps` for the Apps item |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
 | `Magnify` | `1.75` | Size of the icon under the pointer, relative to rest |
@@ -220,6 +223,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `ShowRecents` | `true` | The last 3 apps you quit, after a divider |
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
 | `FullscreenReveal` | `true` | Resting the pointer on the bottom edge brings the dock up over a full-screen app |
+| `MenuBarFullscreen` | `false` | The menu bar stays visible, on top, while a full-screen app is in front |
 | `WindowFan` | `true` | Resting on an app with two or more windows shows them above its icon |
 | `WindowPreview` | `"picker"` | How they are shown: `"picker"` (a row of live previews with titles and close buttons) or `"fan"` (the hand of cards) |
 | `WindowDots` | `true` | A running dot per window, up to three (off = always one) |
