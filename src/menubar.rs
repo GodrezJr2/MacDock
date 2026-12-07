@@ -368,7 +368,8 @@ pub struct MenuBar {
     ai_gen: u64,
     ai_label: String,
     ai_pct: Option<f64>,
-    ai_live: bool,
+    ai_available: bool,
+    ai_active: bool,
     surface: Option<Surface>,
     dark_text: bool, // the wallpaper behind the bar is bright, so the content is drawn black
     slots: Vec<Slot>,
@@ -394,7 +395,7 @@ impl MenuBar {
         watch_net();
         MenuBar {
             hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, tray, battery_pct,
-            ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_live: false,
+            ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
@@ -579,18 +580,19 @@ impl MenuBar {
         }
         self.ai_gen = g;
         let Some(s) = crate::ai_usage::summary() else { return };
-        let r = s.rate5();
+        let rate = s.active_rate();
         let pct = s.worst_pct();
-        let label = if r > 0.0 {
+        let label = if let Some(r) = rate {
             crate::i18n::fmt!("{}/s", "{}/秒", crate::ai_usage::compact(r))
         } else {
             pct.map(|p| format!("{p:.0}%")).unwrap_or_default()
         };
-        let live = s.providers().next().is_some();
-        if label != self.ai_label || pct != self.ai_pct || live != self.ai_live {
+        let available = s.providers().next().is_some();
+        if label != self.ai_label || pct != self.ai_pct || available != self.ai_available || rate.is_some() != self.ai_active {
             self.ai_label = label;
             self.ai_pct = pct;
-            self.ai_live = live;
+            self.ai_available = available;
+            self.ai_active = rate.is_some();
             self.dirty = true;
         }
     }
@@ -1086,7 +1088,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
         if self.tray {
             right.push(Item::Chevron);
         }
-        if self.ai && self.ai_live {
+        if self.ai && self.ai_available {
             right.push(Item::Ai);
         }
         if self.battery.is_some() {
@@ -1152,7 +1154,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Menu(m) => self.draw_text(&mut content, crate::i18n::t(m), self.font(400), cx, mid),
                 Item::Chevron => self.draw_text(&mut content, "\u{E70E}", self.glyph_font(11.0), cx, mid),
                 Item::Ai => {
-                    draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_label.ends_with("/s"));
+                    draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_active);
                     if !self.ai_label.is_empty() {
                         self.draw_text(&mut content, &self.ai_label, self.font(400), cx + 19.0 * dpi, mid);
                     }

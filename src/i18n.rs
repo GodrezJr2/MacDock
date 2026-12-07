@@ -21,16 +21,16 @@ pub fn resolve(setting: &str) -> Lang {
         "zh-CN" => Lang::ZhCn,
         "id" => Lang::Id,
         "en" => Lang::En,
-        _ => {
-            let ui = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
-            if ui & 0x3FF == 0x04 {
-                Lang::ZhCn // LANG_CHINESE
-            } else if ui & 0x3FF == 0x21 {
-                Lang::Id // LANG_INDONESIAN
-            } else {
-                Lang::En
-            }
-        }
+        _ => from_windows_ui_language(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }),
+    }
+}
+
+fn from_windows_ui_language(id: u16) -> Lang {
+    match id {
+        // Windows simplified Chinese IDs: zh-Hans, zh-CN, zh-SG and neutral zh.
+        0x0004 | 0x0804 | 0x1004 | 0x7804 => Lang::ZhCn,
+        id if id & 0x03ff == 0x21 => Lang::Id,
+        _ => Lang::En,
     }
 }
 
@@ -735,6 +735,18 @@ fn zh(s: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_distinguishes_chinese_scripts() {
+        for id in [0x0804, 0x1004, 0x0004, 0x7804] {
+            assert_eq!(from_windows_ui_language(id), Lang::ZhCn);
+        }
+        for id in [0x0404, 0x0c04, 0x1404, 0x7c04, 0x0409] {
+            assert_eq!(from_windows_ui_language(id), Lang::En);
+        }
+        assert_eq!(from_windows_ui_language(0x0421), Lang::Id);
+        assert_eq!(resolve("zh-CN"), Lang::ZhCn);
+    }
 
     #[test]
     fn falls_back_to_english() {

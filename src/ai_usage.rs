@@ -109,6 +109,10 @@ impl Summary {
     pub fn rate30(&self) -> f64 {
         self.providers().map(|p| p.rate30()).sum()
     }
+    pub fn active_rate(&self) -> Option<f64> {
+        let rate = self.rate5();
+        (rate > 0.0).then_some(rate)
+    }
     /// Highest used percentage across all known limits.
     pub fn worst_pct(&self) -> Option<f64> {
         self.providers().filter_map(|p| p.worst().map(|l| l.used)).reduce(f64::max)
@@ -173,10 +177,10 @@ fn on_battery() -> bool {
 
 impl Summary {
     /// What the menu bar shows changes only with these.
-    fn key(&self) -> (u64, u64, u64, i64, usize) {
+    fn key(&self) -> (Option<u64>, u64, u64, i64, usize) {
         let pct = self.worst_pct().map(|p| (p * 10.0) as u64).unwrap_or(u64::MAX);
         let today: u64 = self.providers().map(|p| p.today).sum();
-        (self.rate5().round() as u64, pct, today, self.now / 60, self.sessions.len())
+        (self.active_rate().map(|r| r.round() as u64), pct, today, self.now / 60, self.sessions.len())
     }
 }
 
@@ -784,6 +788,16 @@ pub fn span(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_bar_detects_activity_even_below_one_token_per_second() {
+        let mut s = Summary { codex: Some(Provider::default()), ..Summary::default() };
+        let idle_key = s.key();
+        assert_eq!(s.active_rate(), None);
+        s.codex.as_mut().unwrap().tok5 = 1;
+        assert_eq!(s.active_rate(), Some(1.0 / 300.0));
+        assert_ne!(s.key(), idle_key);
+    }
 
     #[test]
     fn iso() {
