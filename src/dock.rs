@@ -1720,7 +1720,7 @@ impl Dock {
     /// The Batteries tile was clicked: every device with its charge, like the macOS Batteries widget.
     fn batteries_menu(&mut self, i: usize) {
         let (devs, _) = crate::wireless::devices();
-        let mut entries: Vec<Entry> = devs.iter().map(|d| Entry::item(d.name.clone()).gesture(&d.status())).collect();
+        let mut entries: Vec<Entry> = devs.iter().map(|d| Entry::named(d.name.clone()).gesture(&d.status())).collect();
         if entries.is_empty() {
             entries.push(Entry::item("No wireless devices found").enabled(false));
         }

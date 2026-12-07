@@ -55,6 +55,7 @@ pub fn christmas_line(y: i32, m: i32, d: i32) -> String {
     match days_to_christmas(y, m, d) {
         0 => t("Merry Christmas!").to_string(),
         1 => t("1 day until Christmas").to_string(),
+        n if crate::i18n::lang() == crate::i18n::Lang::ZhCn => format!("距圣诞节还有 {n} 天"),
         n => format!("{n} {}", t("days until Christmas")),
     }
 }

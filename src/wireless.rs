@@ -177,7 +177,7 @@ fn xinput() -> Vec<Device> {
             BATTERY_LEVEL_MEDIUM => 65,
             _ => 100,
         };
-        let name = if slot == 0 { "Gamepad".to_string() } else { format!("Gamepad {}", slot + 1) };
+        let name = if slot == 0 { crate::i18n::t("Gamepad").to_string() } else { format!("{} {}", crate::i18n::t("Gamepad"), slot + 1) };
         out.push(Device { id: format!("xinput:{slot}"), name, kind: Kind::Gamepad, level: if on_cells { level } else { 0 }, charging: false, asleep: false, known: on_cells });
     }
     out
@@ -224,7 +224,7 @@ fn standard_hid() -> Vec<Device> {
         }
         let Some(h) = Hid::query(&c.path) else { continue };
         if let Some(level) = h.battery_level() {
-            out.push(Device { id: format!("hid:{}", c.key), name: h.product().unwrap_or_else(|| "Wireless device".into()), kind: kind_of(&c.key), level, charging: false, asleep: false, known: true });
+            out.push(Device { id: format!("hid:{}", c.key), name: h.product().unwrap_or_else(|| crate::i18n::t("Wireless device").into()), kind: kind_of(&c.key), level, charging: false, asleep: false, known: true });
         }
     }
     out
@@ -421,7 +421,7 @@ fn hidpp_device(s: &Hid, l: &Hid, idx: u8) -> Option<Device> {
         Kind::Mouse => "Mouse",
         _ => "Wireless device",
     };
-    Some(Device { id: String::new(), name: name.into(), kind, level, charging, asleep: false, known: true })
+    Some(Device { id: String::new(), name: crate::i18n::t(name).into(), kind, level, charging, asleep: false, known: true })
 }
 
 // ------------------------------------------------------------------ HID plumbing
@@ -559,7 +559,8 @@ fn load_last() -> Option<Device> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(last_path()).ok()?).ok()?;
     let id = v["Id"].as_str()?.to_string();
     let level = v["Level"].as_u64().filter(|l| *l <= 100)? as u8;
-    Some(Device { id, name: v["Name"].as_str()?.to_string(), kind: Kind::Mouse, level, charging: false, asleep: true, known: true })
+    let name = eweadn_name(id.strip_prefix("eweadn:")?);
+    Some(Device { id, name, kind: Kind::Mouse, level, charging: false, asleep: true, known: true })
 }
 
 fn save_last(d: &Device) {
@@ -599,8 +600,8 @@ fn eweadn_parse(r: &[u8]) -> Option<Answer> {
 
 fn eweadn_name(id: &str) -> String {
     match id {
-        "" => "Wireless mouse".into(),
-        _ => format!("Mouse {id}"),
+        "" => crate::i18n::t("Wireless mouse").into(),
+        _ => format!("{} {id}", crate::i18n::t("Mouse")),
     }
 }
 
@@ -768,7 +769,7 @@ fn bluetooth() -> Vec<Device> {
                 continue;
             }
             let name = if bt_name.trim().is_empty() {
-                prop_str(set, &info, &DEVPKEY_FRIENDLY_NAME).map(|n| clean_bt_name(&n)).unwrap_or_else(|| "Bluetooth device".into())
+                prop_str(set, &info, &DEVPKEY_FRIENDLY_NAME).map(|n| clean_bt_name(&n)).unwrap_or_else(|| crate::i18n::t("Bluetooth device").into())
             } else {
                 bt_name.trim().to_string()
             };
