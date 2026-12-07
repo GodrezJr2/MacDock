@@ -377,7 +377,7 @@ impl Widgets {
     }
 
     fn font(&self, dip: f32, weight: i32) -> Font {
-        Font { face: gfx::UI, px: (dip * self.u()).round().max(1.0) as i32, weight }
+        Font { face: gfx::ui_face(), px: (dip * self.u()).round().max(1.0) as i32, weight }
     }
 
     fn text_w(&self, s: &str, dip: f32, weight: i32) -> f32 {
@@ -567,6 +567,7 @@ impl Widgets {
             (need("battery"), need("system"), need("now_playing"), need("ai_usage"), need("notes"), need("tasks"));
         let t = unsafe { GetLocalTime() };
         let mut key = format!("{} {}:{} {}", self.glass.is_some(), t.wHour, t.wMinute, t.wDay);
+        key += &format!(" {:?} {}", crate::i18n::lang(), gfx::ui_face());
         let power = if n_bat { power() } else { None };
         key += &format!(" {power:?}");
         let (mut mem, mut dsk) = (0.0, 0.0);
@@ -702,7 +703,7 @@ impl Widgets {
             let tw = w - h - 20.0 * u;
             self.text(pm, tr(DAYS[t.wDayOfWeek as usize % 7]), 12.0, 700, self.accent(i), 0xFF, tx, y + 34.0 * u, 0);
             self.text_fit(pm, &format!("{:02}:{:02}", t.wHour, t.wMinute), 44.0, 300, WHITE, 0xFF, tx - 2.0 * u, y + 52.0 * u, 0, tw);
-            let date = format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12]));
+            let date = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}月{}日", t.wMonth, t.wDay) } else { format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12])) };
             self.text_fit(pm, &date, 13.0, 600, WHITE, 0xB0, tx, y + h - 48.0 * u, 0, tw);
         }
     }
@@ -718,7 +719,7 @@ impl Widgets {
         let time = format!("{:02}:{:02}", t.wHour, t.wMinute);
         let ty = if Self::wide(r) { y + (h - self.line_h(big, 300)) / 2.0 } else { y + pad + 24.0 * u * k };
         self.text_fit(pm, &time, big, 300, WHITE, 0xFF, x + pad - 2.0 * u, ty, 0, w - 2.0 * pad);
-        let date = format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12]));
+        let date = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}月{}日", t.wMonth, t.wDay) } else { format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12])) };
         self.text(pm, &date, 13.0 * k.sqrt(), 600, WHITE, 0xB0, x + pad, y + h - pad - 18.0 * u * k.sqrt(), 0);
     }
 
@@ -728,7 +729,7 @@ impl Widgets {
         let pad = 16.0 * u;
         let t = d.t;
         let acc = self.accent(i);
-        let month = format!("{} {}", tr(MONTHS[(t.wMonth as usize + 11) % 12]), t.wYear);
+        let month = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}年{}月", t.wYear, t.wMonth) } else { format!("{} {}", tr(MONTHS[(t.wMonth as usize + 11) % 12]), t.wYear) };
         if Self::wide(r) || self.k(r) > 1.5 {
             // the day on the left (or on top), the month beside (or under) it
             let wide = Self::wide(r);
@@ -766,7 +767,8 @@ impl Widgets {
         }
         let _ = h;
         let fh = self.line_h(fs, 600);
-        for (c, l) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+        let heads = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { ["日", "一", "二", "三", "四", "五", "六"] } else { ["S", "M", "T", "W", "T", "F", "S"] };
+        for (c, l) in heads.iter().enumerate() {
             self.text(pm, l, fs * 0.9, 600, WHITE, 0x70, x + cw * (c as f32 + 0.5), y + (rh - fh) / 2.0, 1);
         }
         let first = weekday(yy, mm, 1);
@@ -878,7 +880,7 @@ impl Widgets {
             n if n > 0 => (n.to_string(), tr("days to go").to_string()),
             n => ((-n).to_string(), tr("days ago").to_string()),
         };
-        let when = format!("{td} {} {ty}", tr(MONTHS[(tm - 1) as usize]));
+        let when = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{ty}年{tm}月{td}日") } else { format!("{td} {} {ty}", tr(MONTHS[(tm - 1) as usize])) };
         if Self::wide(r) {
             let nw = self.text(pm, &num, 64.0, 300, WHITE, 0xFF, x + pad - 2.0 * u, y + (h - self.line_h(64.0, 300)) / 2.0 - 6.0 * u, 0);
             let tx = x + pad + nw + 16.0 * u;
@@ -991,7 +993,7 @@ impl Widgets {
         // every known limit, the fullest first
         let mut limits: Vec<(String, f64)> = s
             .providers()
-            .flat_map(|p| p.limits.iter().map(move |l| (format!("{} {}", p.name, l.label), l.used)))
+            .flat_map(|p| p.limits.iter().map(move |l| (format!("{} {}", p.name, tr(&l.label)), l.used)))
             .collect();
         limits.sort_by(|a, b| b.1.total_cmp(&a.1));
         let level = |v: f64| if v >= 90.0 { RED } else if v >= 70.0 { YELLOW } else { acc };
@@ -1018,7 +1020,7 @@ impl Widgets {
             let (lx, mut ly, lw) = if wide { (c.0 + rr + 22.0 * u, y + pad + 26.0 * u, x + w - pad - (c.0 + rr + 22.0 * u)) } else { (x + pad, c.1 + rr + 24.0 * u, w - 2.0 * pad) };
             let max = ((y + h - pad - ly) / (30.0 * u)).floor().max(0.0) as usize;
             if limits.is_empty() {
-                self.text_fit(pm, &format!("{} {}", crate::ai_usage::compact(today as f64), tr("tokens today")), 13.0, 600, WHITE, 0xD0, lx, ly, 0, lw);
+                self.text_fit(pm, &crate::i18n::fmt!("{0} {1}", "{1}：{0}", crate::ai_usage::compact(today as f64), tr("tokens today")), 13.0, 600, WHITE, 0xD0, lx, ly, 0, lw);
             }
             for (name, v) in limits.iter().take(max) {
                 self.text_fit(pm, name, 11.5, 600, WHITE, 0xC0, lx, ly, 0, lw - 40.0 * u);
@@ -1097,7 +1099,7 @@ impl Widgets {
         }
         if show < d.tasks.len() {
             let ry = top + show as f32 * rh;
-            self.text(pm, &format!("+{} {}", d.tasks.len() - show, tr("more")), 12.0, 600, WHITE, 0x90, x + pad + 24.0 * u, ry + rh / 2.0 - 2.0 * u - fh / 2.0, 0);
+            self.text(pm, &if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("还有 {} 项", d.tasks.len() - show) } else { format!("+{} {}", d.tasks.len() - show, tr("more")) }, 12.0, 600, WHITE, 0x90, x + pad + 24.0 * u, ry + rh / 2.0 - 2.0 * u - fh / 2.0, 0);
         }
     }
 
@@ -1319,17 +1321,19 @@ impl Widgets {
         }
         let wx = match &d.weather[i] {
             None => return say(self, pm, &city, tr("Loading…")),
-            Some(Err(e)) => return say(self, pm, &city, &format!("{} ({e})", tr("Can't get the weather"))),
+            Some(Err(e)) => return say(self, pm, &city, &format!("{} ({})", tr("Can't get the weather"), tr(e))),
             Some(Ok(wx)) => wx.clone(),
         };
         let (cond, pic) = widget_data::describe(wx.code);
+        let condition = if cond == "Clear" && crate::i18n::lang() == crate::i18n::Lang::ZhCn { "晴" } else { tr(cond) };
         let (c0, c1, light) = Self::sky(pic, wx.day);
         let body = if self.cfg.glass == "vivid" { self.scene_card(pm, r, c0, c1) } else { gfx::rrect(x, y, w, h, RADIUS * u) };
         let Some(body) = body else { return };
         let deg = |v: f64| if v.is_nan() { "–".to_string() } else { format!("{:.0}°", v) };
-        let hl = format!("H:{}  L:{}", deg(wx.hi), deg(wx.lo));
+        let hl = crate::i18n::fmt!("H:{}  L:{}", "高 {}  低 {}", deg(wx.hi), deg(wx.lo));
         // what comes next, so a drizzle icon at 32° explains itself: "Rain likely at 17:00"
         let next = match wx.rain_at {
+            Some((hr, _)) if crate::i18n::lang() == crate::i18n::Lang::ZhCn => format!("预计 {hr:02}:00 有雨"),
             Some((hr, _)) => format!("{} {hr:02}:00", tr("Rain likely at")),
             None if pic == 4 => tr("Clearing up soon").to_string(),
             None => hl.clone(),
@@ -1340,7 +1344,7 @@ impl Widgets {
             Self::glow(pm, &body, ax, y + h * 0.4, h * 0.95, light, 0x50);
             Self::weather_art(pm, pic, wx.day, ax, y + h * 0.42, h * 0.62);
             let lw = w * 0.5 - pad;
-            self.text_fit(pm, tr(cond), 18.0, 700, WHITE, 0xFF, x + pad, y + pad, 0, lw);
+            self.text_fit(pm, condition, 18.0, 700, WHITE, 0xFF, x + pad, y + pad, 0, lw);
             self.text_fit(pm, &wx.place, 14.0, 500, WHITE, 0xD8, x + pad, y + pad + 25.0 * u, 0, lw);
             self.text(pm, &deg(wx.temp), 52.0, 250, WHITE, 0xFF, x + w * 0.57, y + h * 0.5 - 38.0 * u, 2);
             self.text_fit(pm, &next, 12.0, 600, WHITE, 0xD0, x + pad, y + h - pad - 30.0 * u, 0, w - 2.0 * pad);
@@ -1357,7 +1361,7 @@ impl Widgets {
         Self::weather_art(pm, pic, wx.day, ax, ay, art);
         self.text_fit(pm, &wx.place, 13.0 * fk, 700, WHITE, 0xF4, x + pad, y + pad - 2.0 * u, 0, w - 2.0 * pad - art * 0.9);
         self.text(pm, &deg(wx.temp), 44.0 * k, 250, WHITE, 0xFF, x + pad - 2.0 * u, y + pad + 15.0 * u * k, 0);
-        self.text_fit(pm, tr(cond), 12.5 * fk, 700, WHITE, 0xF0, x + pad, y + h - pad - 35.0 * u * fk, 0, w - 2.0 * pad);
+        self.text_fit(pm, condition, 12.5 * fk, 700, WHITE, 0xF0, x + pad, y + h - pad - 35.0 * u * fk, 0, w - 2.0 * pad);
         self.text_fit(pm, &next, 11.5 * fk, 600, WHITE, 0xB8, x + pad, y + h - pad - 17.0 * u * fk, 0, w - 2.0 * pad);
     }
 
@@ -1392,7 +1396,7 @@ impl Widgets {
             "battery" => crate::shell::launch("ms-settings:batterysaver"),
             "system" => crate::shell::launch("taskmgr.exe"),
             "notes" => widget_data::edit_file(&widget_data::notes_path(), ""),
-            "tasks" => widget_data::edit_file(&widget_data::tasks_path(), widget_data::TASKS_HEADER),
+            "tasks" => widget_data::edit_file(&widget_data::tasks_path(), widget_data::tasks_header()),
             "weather" if !tile.text.trim().is_empty() => crate::shell::launch("bingweather:"),
             "weather" | "countdown" => crate::push(crate::Ev::Settings(crate::fly_settings::Change::EditWidgets(i))),
             _ => {}

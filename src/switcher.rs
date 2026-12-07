@@ -298,7 +298,7 @@ impl Switcher {
             let ic = self.icons.entry(key.clone()).or_insert_with(|| {
                 let mut name = shell::friendly_name(w.exe.as_deref(), w.aumid.as_deref(), &w.title);
                 if name.eq_ignore_ascii_case("explorer") {
-                    name = "File Explorer".into();
+                    name = crate::i18n::t("File Explorer").into();
                 } else if name.chars().next().is_some_and(|c| c.is_lowercase()) {
                     let mut c = name.chars();
                     name = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default(); // exe stem "code" -> "Code"
@@ -439,7 +439,7 @@ impl Switcher {
             return;
         }
         let (_, _, pw, _) = self.panel();
-        let font = Font { face: gfx::UI, px: (14.0 * self.s).round() as i32, weight: 600 };
+        let font = Font { face: gfx::ui_face(), px: (14.0 * self.s).round() as i32, weight: 600 };
         let (_, t) = fit_name(&a.name, font, (pw - 24.0 * self.s).max(1.0));
         self.label = Some((a.key.clone(), self.size.0, t));
     }
