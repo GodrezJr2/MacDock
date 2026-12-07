@@ -24,12 +24,14 @@ pub enum Key {
     Recents,
     WindowFan,
     Downloads,
+    Batteries,
     Tiles,
     Badges,
     HideTaskbar,
     MenuBar,
     Widgets,
     Switcher,
+    ThisScreen,
     WinSpotlight,
     BatteryPct,
     SecondaryDocks,
@@ -42,11 +44,15 @@ pub enum Key {
     HideDelay,
     HideSpeed,
     ReduceMotion,
+    LiveGlass,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
     /// 0 the Apps window, 1 the classic full-screen Launchpad
     LaunchpadStyle,
+    /// 0 auto (December), 1 on, 2 off
+    Seasonal,
+    Snow,
 }
 
 pub enum Change {
@@ -58,10 +64,16 @@ pub enum Change {
     Restart,
     OpenConfig,
     Open,
+    /// the Edit Widgets window, with this tile picked (usize::MAX: none)
+    EditWidgets(usize),
 }
 
 const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
+const SEASONS: [&str; 3] = ["auto", "on", "off"];
+const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
+/// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
+const CHOICES: [Key; 2] = [Key::LaunchpadStyle, Key::Seasonal];
 
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
@@ -111,16 +123,25 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.launchpad_style = l.into();
             return changed;
         }
+        Key::Seasonal => {
+            let s = SEASONS[(v.round() as usize).min(SEASONS.len() - 1)];
+            let changed = c.seasonal != s;
+            c.seasonal = s.into();
+            return changed;
+        }
+        Key::Snow => Some(&mut c.snow),
         Key::AutoHide => Some(&mut c.auto_hide),
         Key::Recents => Some(&mut c.show_recents),
         Key::WindowFan => Some(&mut c.window_fan),
         Key::Downloads => Some(&mut c.downloads_stack),
+        Key::Batteries => Some(&mut c.dock_batteries),
         Key::Tiles => Some(&mut c.icon_tiles),
         Key::Badges => Some(&mut c.badges),
         Key::HideTaskbar => Some(&mut c.hide_taskbar),
         Key::MenuBar => Some(&mut c.menu_bar),
         Key::Widgets => Some(&mut c.desktop_widgets),
         Key::Switcher => Some(&mut c.app_switcher),
+        Key::ThisScreen => Some(&mut c.switcher_this_screen),
         Key::WinSpotlight => Some(&mut c.win_spotlight),
         Key::BatteryPct => Some(&mut c.battery_percent),
         Key::SecondaryDocks => Some(&mut c.secondary_docks),
@@ -129,6 +150,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::TrayIcons => Some(&mut c.tray_icons),
         Key::Genie => Some(&mut c.genie),
         Key::ReduceMotion => Some(&mut c.reduce_motion),
+        Key::LiveGlass => Some(&mut c.live_glass),
     };
     match flag {
         Some(f) => {
@@ -182,6 +204,7 @@ const ID_RESTART: u32 = 100;
 const ID_CONFIG: u32 = 101;
 const ID_RESET: u32 = 102;
 const ID_RESET_ALL: u32 = 103;
+const ID_WIDGETS: u32 = 104;
 const ID_CLOSE: u32 = 110;
 const ID_MIN: u32 = 111;
 const ID_ZOOM: u32 = 112;
@@ -207,8 +230,10 @@ fn dock_rows() -> Vec<Row> {
         Row::Switch(Key::Recents, "Show recent apps"),
         Row::Switch(Key::WindowFan, "Fan out windows on hover"),
         Row::Switch(Key::Downloads, "Show Downloads stack"),
+        Row::Switch(Key::Batteries, "Wireless device batteries"),
         Row::Switch(Key::Tiles, "Icons on rounded tiles"),
         Row::Switch(Key::Badges, "Notification badges"),
+        Row::Switch(Key::LiveGlass, "Show windows through the glass"),
     ]
 }
 
@@ -222,6 +247,7 @@ fn desktop_rows() -> Vec<Row> {
         Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login"),
         Row::Switch(Key::Widgets, "Desktop widgets"),
         Row::Switch(Key::Switcher, "Mac-style Alt+Tab"),
+        Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only"),
         Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"),
         Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors"),
     ]
@@ -262,6 +288,8 @@ fn general_rows() -> Vec<Row> {
         Row::Dropdown(Key::Language),
         Row::Dropdown(Key::InterfaceFont),
         Row::Choice(Key::LaunchpadStyle, "All apps", &STYLE_NAMES),
+        Row::Choice(Key::Seasonal, "Christmas theme", &SEASON_NAMES),
+        Row::Switch(Key::Snow, "Snow in the menu bar"),
     ]
 }
 
@@ -405,7 +433,8 @@ impl Settings {
                     let mut cx = sx;
                     for (j, o) in opts.iter().enumerate() {
                         let sw = seg_w[j];
-                        let hov = ui.hit(ID_CHOICE + j as u32, cx, sy, sw, sh);
+                        let row = CHOICES.iter().position(|&key| key == k).unwrap() as u32;
+                        let hov = ui.hit(ID_CHOICE + 10 * row + j as u32, cx, sy, sw, sh);
                         if j == cur {
                             ui.fill(cx + 2.0, sy + 2.0, sw - 4.0, sh - 4.0, 5.5, white(0x5C));
                         } else if hov {
@@ -444,16 +473,20 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::InterfaceFont => crate::gfx::interface_font_index(&c.interface_font) as f64,
         Key::Language => LANGUAGES.iter().position(|&(code, _)| code == c.language).unwrap_or(0) as f64,
         Key::LaunchpadStyle => STYLES.iter().position(|l| *l == c.launchpad_style).unwrap_or(0) as f64,
+        Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
+        Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
         Key::WindowFan => b(c.window_fan),
         Key::Downloads => b(c.downloads_stack),
+        Key::Batteries => b(c.dock_batteries),
         Key::Tiles => b(c.icon_tiles),
         Key::Badges => b(c.badges),
         Key::HideTaskbar => b(c.hide_taskbar),
         Key::MenuBar => b(c.menu_bar),
         Key::Widgets => b(c.desktop_widgets),
         Key::Switcher => b(c.app_switcher),
+        Key::ThisScreen => b(c.switcher_this_screen),
         Key::WinSpotlight => b(c.win_spotlight),
         Key::BatteryPct => b(c.battery_percent),
         Key::SecondaryDocks => b(c.secondary_docks),
@@ -462,6 +495,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::TrayIcons => b(c.tray_icons),
         Key::Genie => b(c.genie),
         Key::ReduceMotion => b(c.reduce_motion),
+        Key::LiveGlass => b(c.live_glass),
     }
 }
 
@@ -470,11 +504,11 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 27] = [
-    Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+const ALL: [Key; 32] = [
+    Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
+    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
-    Key::Language, Key::LaunchpadStyle, Key::InterfaceFont,
+    Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass,
 ];
 
 fn id_of(k: Key) -> u32 {
@@ -484,7 +518,7 @@ fn id_of(k: Key) -> u32 {
 const KNOB: f32 = 9.0;
 
 /// macOS settings slider: thin track, accent fill up to a white knob.
-fn slider(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, f: f32) {
+pub(crate) fn slider(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, f: f32) {
     // the spot spans the track exactly, so the press fraction is the value
     ui.hit(id, x, y - 6.0, w, 2.0 * KNOB + 12.0);
     let cy = y + KNOB;
@@ -496,7 +530,7 @@ fn slider(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, f: f32) {
     ui.circle(kx, cy, KNOB, white(255));
 }
 
-fn button(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str, primary: bool) {
+pub(crate) fn button(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str, primary: bool) {
     let hov = ui.hit(id, x, y, w, 30.0);
     let fill = match (primary, hov) {
         (true, false) => (ACCENT.0, ACCENT.1, ACCENT.2, 255),
@@ -510,7 +544,7 @@ fn button(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str, primary: boo
 }
 
 /// A button for a step that cannot be undone, asking to be clicked again.
-fn button_red(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str) {
+pub(crate) fn button_red(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str) {
     let hov = ui.hit(id, x, y, w, 30.0);
     ui.fill(x, y, w, 30.0, 8.0, if hov { (0xFF, 0x4D, 0x45, 255) } else { (0xE5, 0x3E, 0x36, 255) });
     let tw = ui.text_w(text, 13.0, 500);
@@ -518,7 +552,7 @@ fn button_red(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, text: &str) {
 }
 
 /// Close, minimize, zoom: macOS window buttons at the left of the title row, their marks shown on hover.
-fn traffic_lights(ui: &mut Ui, cy: f32) {
+pub(crate) fn traffic_lights(ui: &mut Ui, cy: f32) {
     const R: f32 = 6.0;
     const STEP: f32 = 20.0;
     let x0 = 2.0 + R;
@@ -599,6 +633,8 @@ impl Content for Settings {
         ry += 40.0;
         button(ui, ID_RESET, x, ry, bw, t("Reset Animations"), false);
         button(ui, ID_CONFIG, x + bw + 10.0, ry, bw, t("Open config.json"), false);
+        ry += 40.0;
+        button(ui, ID_WIDGETS, x, ry, col, t("Edit Widgets…"), false);
         ry += 30.0;
         ly.max(ry)
     }
@@ -678,12 +714,14 @@ impl Content for Settings {
             ID_ZOOM => return Cmd::Zoom,
             ID_RESTART => push(Ev::Settings(Change::Restart)),
             ID_CONFIG => push(Ev::Settings(Change::OpenConfig)),
+            ID_WIDGETS => push(Ev::Settings(Change::EditWidgets(usize::MAX))),
             ID_RESET => {
                 reset_animations(&mut self.cfg);
                 push(Ev::Settings(Change::ResetAnimations));
             }
-            _ if (ID_CHOICE..ID_CHOICE + STYLES.len() as u32).contains(&id) => {
-                self.set(Key::LaunchpadStyle, (id - ID_CHOICE) as f64, true)
+            _ if (ID_CHOICE..ID_CHOICE + 10 * CHOICES.len() as u32).contains(&id) => {
+                let offset = id - ID_CHOICE;
+                self.set(CHOICES[(offset / 10) as usize], (offset % 10) as f64, true)
             }
             _ => {
                 if let Some(k) = Self::key_of(id).filter(|&k| Self::range(k).is_none()) {

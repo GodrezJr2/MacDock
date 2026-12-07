@@ -185,6 +185,9 @@ MacDock hides the Windows taskbar while it runs and restores it when you quit.
 - **Quit:** Windows logo in the menu bar → **Quit MacDock**
 - **If it was killed** and the taskbar is still hidden: `macdock.exe --restore`
 - **Start with Windows:** Windows logo in the menu bar → **Open MacDock at Login**
+- **Uninstall:** quit MacDock (the taskbar comes back), turn off **Open MacDock at Login** first if you enabled it,
+  then delete `macdock.exe` and the `%APPDATA%\MacDock` folder (settings and logs). It installs no services,
+  drivers or registry keys beyond the optional login entry.
 
 ## Configure
 
@@ -303,6 +306,30 @@ The C# version is kept at the tag [`csharp-final`](https://github.com/GodrezJr2/
 
 - Built by [@GodrezJr2](https://github.com/GodrezJr2) with Claude Code as an AI pair programmer.
 - macOS and the Dock are trademarks of Apple Inc. MacDock is an independent project, not affiliated with or endorsed by Apple.
+
+## Privacy
+
+MacDock has no telemetry and no account. It only goes online for these, each of which can be turned off in
+`%APPDATA%\MacDock\config.json`:
+
+- **Update check** (`UpdateCheck`, on by default): asks `api.github.com` for the latest MacDock release at start
+  and every 6 hours. Nothing is downloaded or installed unless you click **Update Available**.
+- **Weather widget** (only when you add one): sends the city you typed to `open-meteo.com` for its forecast.
+- **Claude limits** (`ClaudeUsageOAuth`, off by default): asks `api.anthropic.com` for your own Claude Code
+  usage, with Claude Code's existing login on this PC.
+
+The AI usage meter, battery, Wi-Fi and every other reading stay on your machine.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [GodrezJr2](https://github.com/GodrezJr2)
+- Approvers: [GodrezJr2](https://github.com/GodrezJr2)
+
+Every release is built by GitHub Actions from its tag and each signing request is approved by hand. Changes
+from outside contributors are reviewed before they are merged. See [Privacy](#privacy) for what MacDock sends
+over the network.
 
 ## License
 

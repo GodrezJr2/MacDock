@@ -37,15 +37,40 @@ fn today() -> (i32, i32, i32) {
     (t.wYear as i32, t.wMonth as i32, t.wDay as i32)
 }
 
+/// Days from today to the next 25 December (0 on the day itself).
+pub fn days_to_christmas(y: i32, m: i32, d: i32) -> i32 {
+    let day_of_year = |y: i32, m: i32, d: i32| (1..m).map(|k| days_in(y, k)).sum::<i32>() + d;
+    let today = day_of_year(y, m, d);
+    let xmas = day_of_year(y, 12, 25);
+    if today <= xmas {
+        xmas - today
+    } else {
+        (if leap(y) { 366 } else { 365 }) - today + day_of_year(y + 1, 12, 25)
+    }
+}
+
+/// The countdown line under the date while the Christmas theme is on.
+pub fn christmas_line(y: i32, m: i32, d: i32) -> String {
+    use crate::i18n::t;
+    match days_to_christmas(y, m, d) {
+        0 => t("Merry Christmas!").to_string(),
+        1 => t("1 day until Christmas").to_string(),
+        n => format!("{n} {}", t("days until Christmas")),
+    }
+}
+
+const XMAS_RED: (u8, u8, u8, u8) = (0xFF, 0x5A, 0x4F, 0xFF); // a warm red
+
 pub struct CalFly {
     year: i32,
     month: i32,
+    festive: bool,
 }
 
 impl CalFly {
     pub fn new() -> CalFly {
         let (y, m, _) = today();
-        CalFly { year: y, month: m }
+        CalFly { year: y, month: m, festive: crate::config::Config::load().festive() }
     }
 
     fn step(&mut self, by: i32) {
@@ -77,6 +102,10 @@ impl Content for CalFly {
         let date = if chinese { format!("{ty}年{tm}月{td}日 星期{}", heads[weekday_index]) } else { format!("{wd}, {td} {} {ty}", MONTHS[(tm - 1) as usize]) };
         ui.text_mid(2.0, 9.0, &date, 13.0, 600, white(0xF2), w - 4.0);
         let mut y = 26.0;
+        if self.festive {
+            ui.text_mid(2.0, y + 2.0, &christmas_line(ty, tm, td), 12.0, 500, XMAS_RED, w - 4.0);
+            y += 18.0;
+        }
         ui.divider(y);
         y += 10.0;
 
@@ -123,9 +152,11 @@ impl Content for CalFly {
             let is_today = inside && (self.year, self.month, d) == (ty, tm, td);
             if is_today {
                 ui.circle(cx, cy, 13.0, ACCENT4);
+            } else if self.festive && inside && self.month == 12 && d == 25 {
+                ui.circle(cx, cy, 13.0, XMAS_RED);
             }
             let s = num.to_string();
-            let c = if is_today {
+            let c = if is_today || (self.festive && inside && self.month == 12 && d == 25) {
                 white(0xFF)
             } else if !inside {
                 white(0x48)
@@ -153,7 +184,7 @@ impl Content for CalFly {
         match id {
             ID_PREV => self.step(-1),
             ID_NEXT => self.step(1),
-            ID_TITLE => *self = CalFly::new(),
+            ID_TITLE => (self.year, self.month) = { let (y, m, _) = today(); (y, m) },
             ID_NOTIF => return Cmd::Launch("ms-actioncenter:".into()),
             ID_SETTINGS => return Cmd::Launch("ms-settings:dateandtime".into()),
             _ => {}
@@ -163,5 +194,19 @@ impl Content for CalFly {
 
     fn wheel(&mut self, delta: i32) {
         self.step(if delta > 0 { -1 } else { 1 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::days_to_christmas;
+
+    #[test]
+    fn christmas_countdown() {
+        assert_eq!(days_to_christmas(2026, 11, 30), 25);
+        assert_eq!(days_to_christmas(2026, 12, 1), 24);
+        assert_eq!(days_to_christmas(2026, 12, 25), 0);
+        assert_eq!(days_to_christmas(2026, 12, 26), 364);
+        assert_eq!(days_to_christmas(2027, 12, 31), 360); // into 2028, a leap year
     }
 }

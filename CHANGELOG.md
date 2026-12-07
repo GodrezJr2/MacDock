@@ -6,6 +6,140 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
+### Added
+- Spotlight works out sums as you type (`12*12`, `(4+6)/3`, `2^10`, `15%`, with `x` and `÷` too): Enter copies the
+  result. It also finds System Settings pages by English or Indonesian words ("display", "dark mode", "layar",
+  "mode gelap", "bluetooth") and lists files and folders you opened lately. Results come in groups (apps,
+  settings, files) ordered by how well each matches, and apps you opened lately come first among equals.
+
+### Changed
+- Frosted glass is drawn about 3.5 times faster, pixel for pixel the same: the blur under Alt+Tab, Spotlight
+  and the other panels, the widgets and the menu shadows (a wide Alt+Tab panel took 32 ms to blur, now 9 ms).
+- App search in Spotlight, Launchpad and the Apps panel also finds apps by their initials ("vsc" for Visual
+  Studio Code, "ps" for PowerShell) and by a near miss with a letter left out ("chrme" for Chrome), after the
+  closer matches. Upper and lower case no longer matter anywhere in the name.
+- Alt+Tab opens as soon as its short tap delay is over (about 90 ms, was about 150 ms): the frosted glass is made in
+  the background from the moment Alt+Tab is pressed, and icons load in the background, so an app opened since the
+  last Alt+Tab no longer holds the panel up (its tile fills in a moment later). The panel fades in and the
+  selection glides from app to app, the name under it moving along; Reduce motion turns both off.
+
+### Fixed
+- The dock could freeze when the Downloads folder sits on a drive that went away or on a network share: it
+  checked the folder every 0.7 seconds on the thread that draws the dock (seen in hang.log on 0.6.3). The Trash
+  and Downloads tiles are now looked up in the background, and the Downloads list is read in the background too.
+- Clicking a dock icon, Alt+Tab or the menu bar no longer waits on an app that is not responding: restoring and
+  raising its window no longer waits for the app, and minimizing skips the snapshot of a hung window (it waits at
+  most 0.6 s for any window). The dock also no longer waits on a hung Explorer when it redraws the glass or hides
+  the taskbar.
+- Less work at every dock refresh: each window's app identity is looked up once and then every few seconds, not
+  every 0.7 seconds.
+- Memory: the copy of the desktop kept after a wallpaper change (16-28 MB on a big screen) is released after 3
+  seconds, and AI usage forgets logs that fell out of its 7-day window instead of keeping one entry per session
+  for as long as the dock runs.
+
+## [0.6.3] - 2026-12-06
+
+### Fixed
+- The dock could still freeze after 0.6.2: starting a live glass capture could wait forever on the graphics
+  device a stuck capture held. All live glass capture now runs on its own thread with its own graphics device,
+  so the dock never waits on it. A capture thread stuck for 3 seconds is replaced (the glass shows the plain
+  wallpaper meanwhile), and after a few of those live glass stays off until the next start.
+- Changing displays (plugging in a monitor, resolution or scaling changes) reloaded every app icon of every
+  dock from disk and could make the dock stop answering for a while; icons already loaded are now reused.
+- hang.log now also records where the capture threads are, and logs a replaced capture thread.
+- The dock glass could keep showing an old wallpaper for minutes after a slideshow or live wallpaper app
+  changed it (#13): the wallpaper is now checked every 5 seconds, and redrawn at least once a minute.
+- Alt+Tab opened on the main monitor after a click on the empty desktop of another one; it now opens on the
+  screen under the pointer then.
+
+### Added
+- Alt+Tab per screen and per virtual desktop, like separate workspaces: the switcher opens on the monitor you
+  are working on and lists only the apps on the current virtual desktop. **Settings → Desktop → Alt+Tab:
+  windows on this screen only** also limits it to the windows on that monitor.
+- **Settings → Dock → Show windows through the glass** turns the live window capture behind the dock off,
+  leaving a wallpaper-only glass, for graphics chips that struggle with it (#12). `"DockLiquidGlass": false`
+  in config.json is read as this setting too.
+
+## [0.6.2] - 2026-12-03
+
+### Fixed
+- The dock and menu bar could freeze for good and get closed by Windows ("stopped interacting"). Stopping the
+  live glass capture of a window that left the area behind the dock could block the UI forever inside Windows'
+  capture API; captures are now stopped on a separate thread.
+
+### Added
+- The exe now carries its name, version, publisher and copyright (Properties → Details), which also makes it
+  look less like an anonymous binary to antivirus heuristics (#8, #10).
+- `UpdateCheck` in config.json turns off the automatic update check; **Check for Updates** in the menu still works.
+- README: Uninstall steps, a Privacy section listing everything MacDock sends over the network, and a code
+  signing policy ahead of signing releases through SignPath.
+
+## [0.6.1] - 2026-12-02
+
+### Added
+- A Batteries widget in the dock, before Downloads: a wide Liquid Glass chip with, per wireless device (up to
+  four), the device's glyph in a battery ring and its percentage, no names. The ring is green, orange at 20% or
+  less, red at 10% or less, grey while the device sleeps, with a bolt while it charges. Hover shows the name and
+  level, a click lists every device. It reads, for any brand:
+  - devices that report their battery the standard HID way (Battery Strength, or Battery System state of charge);
+  - Logitech mice, keyboards and headsets over HID++ 2.0 (Unifying, Bolt, Lightspeed or direct);
+  - Xbox-compatible (XInput) gamepads: their level when they report one, otherwise just that they are connected;
+  - mice on an EWEADN 2.4 GHz receiver (089D:062F) through their vendor protocol (from HaloBattery), keeping the
+    last level while the mouse sleeps;
+  - connected Bluetooth devices whose level Windows already knows (the number in Settings › Bluetooth).
+  It reads once a minute (every two on battery), on its own thread. Right-click › Remove from Dock, the plate's
+  menu or Settings › Dock › Wireless device batteries turn it off.
+- When MacDock stops responding for 2 seconds it writes what it was doing and where it was stuck to
+  `%APPDATA%\MacDock\hang.log`, so a freeze that Windows closes ("stopped interacting with Windows") can be traced.
+- A fifth widget style, Vivid (Edit Widgets › Glass): every tile becomes a card in its own accent colour, with a
+  soft gloss and a lit rim; the weather tile takes the colour of the sky (blue when clear, grey-blue in rain, deep
+  blue at night, violet in a storm).
+
+### Changed
+- The weather widget's art has volume now: a glowing sun, a moon, clouds lit from above with a soft shadow, and
+  rain drops. It names the rain more exactly (light drizzle, drizzle, light / heavy rain, showers) and says when
+  rain is likely in the next 12 hours ("Rain likely at 17:00", from the hourly forecast at 50% or more), so a
+  drizzle icon on a hot day explains itself.
+
+### Fixed
+- A widget removed from its right-click menu while Edit Widgets was open came back the next time a widget was
+  added in the editor: the editor now picks up layout changes made on the desktop.
+
+## [0.6.0] - 2026-12-01
+
+### Added
+- A Christmas theme, on through December by default (Settings › General › Christmas theme: December, On or Off):
+  - snow drifts through the menu bar and fades out just under it. It is click-through, pauses while a
+    fullscreen app is in front, stays off with Reduce motion, and can be turned off on its own ("Snow in the menu
+    bar"). It costs about 2 ms of CPU a second (0.2% of one core);
+  - the dock's running dots turn into red, green and gold fairy lights;
+  - the calendar panel counts down the days to Christmas and marks 25 December;
+  - snow lies along the top of the dock. The pointer ploughs it like a snowplough on a road: it clears the snow
+    under it and pushes it into a growing bank ahead, and snow pushed past either end of the dock tumbles off.
+    The cleared stretch slowly snows over again. On a light background the snow gets a soft outline and a cool
+    shade so it stays visible. It uses no CPU while you leave it alone.
+- Desktop widgets, rebuilt and much more customisable (Settings › Edit Widgets…):
+  - twelve kinds: analog clock, digital clock, date, calendar, battery, system, countdown, now playing, AI usage,
+    notes, daily tasks and weather, each small, wide or large;
+  - an Edit Widgets panel to add, remove, reorder and resize tiles, pick each tile's colour or tinted glass, and set
+    the number of columns, the scale and the corner of the screen they sit in;
+  - widgets pause while a fullscreen app is in front.
+
+## [0.5.4] - 2026-11-30
+
+### Fixed
+- Opening the menu bar's tray icons made Lively Wallpaper quit with "Windows Explorer restarted twice in the last
+  30 seconds" ([#11](https://github.com/GodrezJr2/MacDock/issues/11)). Lively reads the signal that asks apps to
+  hand over their tray icons as an Explorer restart. MacDock no longer sends it to Lively, so Lively's own icon
+  stays with Windows and does not show in the panel.
+
+### Changed
+- The network icon shows when there is no internet. A Wi-Fi or Ethernet connection without internet (a network
+  with no internet access, or a sign-in page you haven't filled in yet) gets a "!" next to its icon. With nothing
+  connected, the Wi-Fi icon is crossed out instead of only dimmed.
+
 ## [0.5.3] - 2026-11-27
 
 ### Fixed
@@ -235,7 +369,13 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/GodrezJr2/MacDock/compare/v0.6.3...v0.7.0
+[0.6.3]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/GodrezJr2/MacDock/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/GodrezJr2/MacDock/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/GodrezJr2/MacDock/compare/v0.5.4...v0.6.0
+[0.5.4]: https://github.com/GodrezJr2/MacDock/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/GodrezJr2/MacDock/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/GodrezJr2/MacDock/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/GodrezJr2/MacDock/compare/v0.5.0...v0.5.1

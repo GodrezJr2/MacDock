@@ -84,7 +84,7 @@ fn recents_path() -> String {
     format!("{}\\apps_recent.txt", crate::config::dir())
 }
 
-fn load_recents() -> Vec<String> {
+pub(crate) fn load_recents() -> Vec<String> {
     std::fs::read_to_string(recents_path()).map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
 }
 

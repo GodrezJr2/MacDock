@@ -72,10 +72,35 @@ fn taskbar_created() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-/// Ask every app to (re-)add its icons to whichever Shell_TrayWnd is on top now.
+/// Apps that read TaskbarCreated as "Explorer restarted" and act on it. Lively Wallpaper counts them and quits
+/// with "Windows Explorer restarted twice in the last 30 seconds" once the flyout has opened and closed
+/// (issue #11). They never hear our TaskbarCreated, so their icons stay with Explorer.
+const DONT_TELL: &[&str] = &["lively.exe", "livelywpf.exe"];
+
+fn told(exe: Option<&str>) -> bool {
+    let Some(exe) = exe else { return true };
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_ascii_lowercase();
+    !DONT_TELL.contains(&name.as_str())
+}
+
+/// Ask every app to (re-)add its icons to whichever Shell_TrayWnd is on top now. The same top-level windows
+/// HWND_BROADCAST reaches, minus DONT_TELL's.
 fn broadcast() {
+    struct S {
+        shell: crate::shell::Shell,
+        msg: u32,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let s = &mut *(lp.0 as *mut S);
+        let pid = crate::shell::window_pid(h);
+        if pid != 0 && told(s.shell.process_info(pid).0.as_deref()) {
+            let _ = SendNotifyMessageW(h, s.msg, WPARAM(0), LPARAM(0));
+        }
+        true.into()
+    }
+    let mut s = S { shell: crate::shell::Shell::default(), msg: taskbar_created() };
     unsafe {
-        let _ = SendNotifyMessageW(HWND_BROADCAST, taskbar_created(), WPARAM(0), LPARAM(0));
+        let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut S as isize));
     }
 }
 
@@ -379,5 +404,13 @@ mod tests {
         assert!(on_notify(&mut host, &packet));
         assert_eq!(host.icons.len(), 1);
         assert!(host.icons[0].visible(Instant::now() + WITHDRAW_GRACE));
+    }
+
+    #[test]
+    fn lively_is_not_told() {
+        assert!(!super::told(Some(r"C:\Program Files\Lively Wallpaper\Lively.exe")));
+        assert!(!super::told(Some("livelywpf.exe")));
+        assert!(super::told(Some(r"C:\Program Files\Steam\steam.exe")));
+        assert!(super::told(None));
     }
 }

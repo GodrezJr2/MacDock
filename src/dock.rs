@@ -42,6 +42,8 @@ const TIMER_BACKDROP_RECHECK: usize = 6;
 const TIMER_WALLPAPER: usize = 7;
 /// after a wallpaper change: look again while the new one fades in
 const TIMER_WALLPAPER_SETTLE: usize = 8;
+/// Christmas: a step of the brushed-off snow growing back
+const TIMER_SNOW: usize = 9;
 /// changes behind the plate (video, a window dragged) repaint at most this often; hover and magnify stay at full rate
 const BACKDROP_FPS: f64 = 30.0;
 const ABN_POSCHANGED: usize = 1;
@@ -78,6 +80,7 @@ pub enum DockEv {
     /// something behind the plate changed (true: windows moved; false: a window drew)
     Backdrop(bool),
     BackdropTick,
+    BackdropReady, // the capture worker finished new strips
     /// look again shortly after windows changed: a window opening is still cloaked during its animation
     BackdropRecheck,
     /// files are being dragged over the dock (true) or left / were dropped (false)
@@ -140,6 +143,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             TIMER_TOASTS => ev(h, DockEv::Toasts),
             TIMER_WALLPAPER => ev(h, DockEv::WallpaperCheck),
             TIMER_WALLPAPER_SETTLE => ev(h, DockEv::WallpaperSettle),
+            TIMER_SNOW => ev(h, DockEv::Wake),
             TIMER_BACKDROP_RECHECK => {
                 let _ = KillTimer(h, TIMER_BACKDROP_RECHECK);
                 ev(h, DockEv::BackdropRecheck);
@@ -158,6 +162,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER => ev(h, DockEv::Wallpaper),
         CB_APPBAR => ev(h, DockEv::AppBar(w.0, l.0)),
+        crate::backdrop::WM_BACKDROP if w.0 == 2 => ev(h, DockEv::BackdropReady),
         crate::backdrop::WM_BACKDROP => ev(h, DockEv::Backdrop(w.0 == 1)),
         crate::fan::WM_FAN_PICK => ev(h, DockEv::FanPick(w.0 as isize)),
         // the session is ending and we may not get another chance: put the taskbar back now
@@ -210,6 +215,9 @@ struct Item {
     exe: Option<String>,
     trash: bool,
     stack: bool,       // the Downloads stack
+    batteries: bool,   // the wireless batteries tile (wireless.rs)
+    /// width in icon widths: 1 for an icon, more for a dock widget (which does not magnify)
+    wide: f64,
     sep_before: bool,  // a divider goes before this item
     icon: Option<Rc<Pixmap>>,
     wins: Vec<AppWindow>,
@@ -238,7 +246,7 @@ struct Item {
 impl Item {
     fn new(key: String, name: String, icon: Option<Rc<Pixmap>>, presence: f64) -> Item {
         Item {
-            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, sep_before: false, icon, wins: Vec::new(),
+            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(),
             scale: 1.0, presence, leaving: false, x: 0.0, size: 0.0, bounce_t: 0.0,
             launching: false, launch_started: Instant::now(), wins_at_launch: 0,
             attention: false, attention_bounce: false, attention_started: Instant::now(), attention_last: None,
@@ -435,6 +443,15 @@ pub struct Dock {
     toast_job: Option<Arc<Mutex<Option<Vec<(String, i64)>>>>>,
     /// the item the pointer rests on, since when, and whether its window fan was opened this time
     fan_hover: Option<(String, Instant, bool)>,
+    /// Christmas: the snow lying on the plate, brushed off by the pointer
+    snow: crate::dock_snow::Pile,
+    /// the device list generation and icon px the batteries tile was last drawn for
+    batt_drawn: (u64, u32),
+    /// The Trash and Downloads tiles as the shell worker last resolved them (see shell_tiles), and its generation.
+    tiles_seen: u64,
+    dl_dir: Option<String>,
+    dl_icon: Option<Rc<Pixmap>>,
+    trash_icon: Option<Rc<Pixmap>>,
 }
 
 impl Dock {
@@ -470,7 +487,7 @@ impl Dock {
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
-            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None,
+            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
         }
     }
 
@@ -482,7 +499,7 @@ impl Dock {
         self.refresh(true);
         unsafe {
             SetTimer(self.hwnd, TIMER_REFRESH, 700, None);
-            SetTimer(self.hwnd, TIMER_WALLPAPER, 30_000, None);
+            SetTimer(self.hwnd, TIMER_WALLPAPER, 5_000, None);
             if self.cfg.auto_hide {
                 SetTimer(self.hwnd, TIMER_EDGE, 60, None);
             }
@@ -615,6 +632,16 @@ impl Dock {
     /// The Settings panel changed the config (already saved): redo what depends on what changed. `relayout`
     /// is false while a size slider is still being dragged (icons are cut again once it is let go).
     pub fn settings_changed(&mut self, old: &Config, relayout: bool) {
+        if old.live_glass != self.cfg.live_glass {
+            // off: stop every capture and fall back to the wallpaper glass; on: the next frame starts them again
+            if let Some(b) = self.backdrop.as_mut() {
+                b.clear();
+            }
+            self.behind = None;
+            self.backdrop_gen += 1;
+            self.drawn.clear();
+            self.wake();
+        }
         if old.auto_hide != self.cfg.auto_hide {
             let on = self.cfg.auto_hide;
             self.apply_auto_hide(on);
@@ -639,7 +666,7 @@ impl Dock {
             }
             self.update_badges();
         }
-        if old.show_recents != self.cfg.show_recents || old.downloads_stack != self.cfg.downloads_stack {
+        if old.show_recents != self.cfg.show_recents || old.downloads_stack != self.cfg.downloads_stack || old.dock_batteries != self.cfg.dock_batteries {
             self.refresh(false);
         }
         let look = old.icon_size != self.cfg.icon_size || old.magnify != self.cfg.magnify || old.icon_tiles != self.cfg.icon_tiles;
@@ -714,10 +741,13 @@ impl Dock {
         let px = self.icon_px();
         for i in 0..self.items.len() {
             let it = &self.items[i];
-            let icon = if it.trash {
-                shell::icon(TRASH, px).map(Rc::new)
-            } else if it.stack {
-                downloads_dir().and_then(|d| shell::icon(&d, px)).map(Rc::new)
+            // Trash and Downloads keep their old icons until the shell worker sends ones at the new size
+            let icon = if it.trash || it.stack {
+                it.icon.clone()
+            } else if it.batteries {
+                let (devs, gen) = crate::wireless::devices();
+                self.batt_drawn = (gen, px);
+                crate::wireless::card(px, &devs).map(Rc::new)
             } else {
                 it.launch.clone().and_then(|src| self.app_icon(&it.key, &src, it.exe.clone().as_deref()))
             };
@@ -730,15 +760,16 @@ impl Dock {
 
     /// Read the desktop again, cheaply, and rebuild the glass only if it changed.
     fn reload_frost_if_changed(&mut self) -> bool {
-        // Rendering the desktop to compare cost ~40 ms per dock every 30 s. Do it only when the wallpaper's
-        // fingerprint moved, and every 10th check anyway (5 min) for a live wallpaper app drawing on the desktop.
+        // Checked every 5 s. Rendering the desktop to compare costs ~40 ms per dock, so do it only when the
+        // wallpaper's fingerprint moved, and every 12th check anyway (1 min) for a live wallpaper app drawing on
+        // the desktop, which changes no fingerprint (#13: the glass kept an old picture for minutes).
         let sig = gfx::wallpaper_sig();
-        if sig == self.wall_sig.0 && self.wall_sig.1 < 10 {
+        if sig == self.wall_sig.0 && self.wall_sig.1 < 12 {
             self.wall_sig.1 += 1;
             return false;
         }
         // just moved: look once more next time too, in case this render caught the new picture mid fade
-        self.wall_sig = (sig, if sig == self.wall_sig.0 { 0 } else { 10 });
+        self.wall_sig = (sig, if sig == self.wall_sig.0 { 0 } else { 12 });
         let fh = (240.0 * self.screen_h / self.screen_w).round().max(1.0) as u32;
         let now = gfx::wallpaper_on(Some(self.display.rect), 240, fh);
         let changed = now.as_ref().map(|p| p.data()) != self.frost.as_ref().map(|p| p.data());
@@ -783,6 +814,29 @@ impl Dock {
 
     /// The shell icon for an item, put on a squircle tile when tiles are on (fetched big, tiled at draw size).
     fn app_icon(&self, key: &str, spec: &str, exe: Option<&str>) -> Option<Rc<Pixmap>> {
+        // A display change reloads every icon of every dock on the UI thread, and a slow shell lookup or PNG
+        // decode there made the dock stop answering (hang.log, 4 Dec 2026). Same inputs, same pixels: reuse them.
+        thread_local! {
+            static DONE: std::cell::RefCell<HashMap<(String, Option<String>, Option<String>, u32, bool), Rc<Pixmap>>> =
+                std::cell::RefCell::new(HashMap::new());
+        }
+        let over = self.cfg.icon_overrides.get(key).and_then(|v| v.as_str()).map(String::from);
+        let ck = (spec.to_lowercase(), exe.map(str::to_lowercase), over, self.icon_px(), self.cfg.icon_tiles);
+        if let Some(pm) = DONE.with(|d| d.borrow().get(&ck).cloned()) {
+            return Some(pm);
+        }
+        let pm = self.app_icon_uncached(key, spec, exe)?;
+        DONE.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.len() >= 400 {
+                d.clear();
+            }
+            d.insert(ck, pm.clone());
+        });
+        Some(pm)
+    }
+
+    fn app_icon_uncached(&self, key: &str, spec: &str, exe: Option<&str>) -> Option<Rc<Pixmap>> {
         let px = self.icon_px();
         if spec == APPS_ITEM && !self.cfg.icon_overrides.contains_key(key) {
             return apps_icon().and_then(|raw| tile::make(&raw, px)).map(Rc::new);
@@ -958,28 +1012,58 @@ impl Dock {
         let pos = |k: &str| old_order.iter().position(|o| o == k).unwrap_or(usize::MAX);
         next[pinned_n..].sort_by_key(|i| pos(&i.key));
 
+        // Trash (empty ↔ full) and the Downloads folder come from a worker, re-read every ~30 s
+        let configured = if self.cfg.downloads_stack { self.cfg.extra_str("DownloadsFolder") } else { None };
+        let fresh = shell_tiles(configured, self.icon_px(), Duration::from_secs(28), self.tiles_seen, initial);
+        let tiles_new = fresh.is_some();
+        if let Some(t) = fresh {
+            self.tiles_seen = t.gen;
+            self.dl_dir = t.downloads;
+            self.dl_icon = t.downloads_icon.map(Rc::new);
+            self.trash_icon = t.trash_icon.map(Rc::new);
+            self.wake();
+        }
         let mut trash = old.remove("trash").unwrap_or_else(|| {
-            let mut t = Item::new("trash".into(), "Recycle Bin".into(), shell::icon(TRASH, self.icon_px()).map(Rc::new), 1.0);
+            let mut t = Item::new("trash".into(), "Recycle Bin".into(), self.trash_icon.clone(), 1.0);
             t.trash = true;
             t.launch = Some(TRASH.into());
             t
         });
+        if tiles_new && self.trash_icon.is_some() {
+            trash.icon = self.trash_icon.clone();
+        }
         self.refreshes += 1;
-        if self.refreshes % 40 == 0 {
-            // empty ↔ full
-            if let Some(ic) = shell::icon(TRASH, self.icon_px()) {
-                trash.icon = Some(Rc::new(ic));
-                self.wake();
+        // wireless batteries: a tile before Downloads while a device is there to show
+        crate::wireless::want(self.cfg.dock_batteries);
+        if self.cfg.dock_batteries {
+            let (devs, gen) = crate::wireless::devices();
+            if !devs.is_empty() {
+                let px = self.icon_px();
+                let mut b = old.remove("batteries").unwrap_or_else(|| {
+                    let mut b = Item::new("batteries".into(), String::new(), None, 1.0);
+                    b.batteries = true;
+                    b
+                });
+                if b.icon.is_none() || self.batt_drawn != (gen, px) {
+                    b.wide = crate::wireless::card_wide(&devs);
+                    b.icon = crate::wireless::card(px, &devs).map(Rc::new);
+                    b.name = crate::wireless::label(&devs);
+                    self.batt_drawn = (gen, px);
+                    self.wake();
+                }
+                next.push(b);
             }
         }
         if self.cfg.downloads_stack {
-            let dl = self.cfg.extra_str("DownloadsFolder").filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
-            if let Some(dir) = dl {
+            if let Some(dir) = self.dl_dir.clone() {
                 let mut d = old.remove("downloads").unwrap_or_else(|| {
-                    let mut d = Item::new("downloads".into(), "Downloads".into(), shell::icon(&dir, self.icon_px()).map(Rc::new), 1.0);
+                    let mut d = Item::new("downloads".into(), "Downloads".into(), self.dl_icon.clone(), 1.0);
                     d.stack = true;
                     d
                 });
+                if tiles_new && self.dl_icon.is_some() {
+                    d.icon = self.dl_icon.clone();
+                }
                 d.launch = Some(dir);
                 next.push(d);
             }
@@ -993,7 +1077,7 @@ impl Dock {
         if pinned_n > 0 && pinned_n < tail {
             next[pinned_n].sep_before = true;
         }
-        let first_tail = if tail > 0 && next[tail - 1].stack { tail - 1 } else { tail };
+        let first_tail = next[..tail].iter().position(|i| i.batteries || i.stack).unwrap_or(tail);
         next[first_tail].sep_before = true;
 
         for it in &mut next {
@@ -1033,11 +1117,11 @@ impl Dock {
 
     /// Like macOS: the dock grows to the screen edges, then its icons shrink so everything still fits.
     fn fit_icons(&mut self) {
-        let n = self.items.iter().filter(|i| !i.leaving).count();
-        if n == 0 {
+        let n: f64 = self.items.iter().filter(|i| !i.leaving).map(|i| i.wide).sum();
+        if n == 0.0 {
             return;
         }
-        let b = (self.screen_w - 2.0 * 16.0 - PAD_X * 2.0 - 1.0) / (n as f64 * 1.14);
+        let b = (self.screen_w - 2.0 * 16.0 - PAD_X * 2.0 - 1.0) / (n * 1.14);
         let next = if b >= self.cfg.icon_size { f64::MAX } else { b.floor() };
         if next != self.fit_b {
             self.fit_b = next;
@@ -1055,7 +1139,7 @@ impl Dock {
         let (b, gap) = (self.b(), self.gap());
         self.win_w = self
             .screen_w
-            .min(self.items.len() as f64 * (b * self.cfg.magnify + gap) + PAD_X * 2.0 + 2.0 * gap + 320.0);
+            .min(self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + PAD_X * 2.0 + 2.0 * gap + 320.0);
         self.win_h = BOTTOM_GAP + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
     }
 
@@ -1099,7 +1183,7 @@ impl Dock {
         let fg = unsafe { GetForegroundWindow() };
         let mut changed = false;
         for it in &mut self.items {
-            if it.trash || it.stack {
+            if it.trash || it.stack || it.batteries {
                 continue;
             }
             let mut n = it.wins.iter().map(|w| badges::from_title(&w.title)).max().unwrap_or(0);
@@ -1156,7 +1240,7 @@ impl Dock {
 
     fn item_at(&self, x: f64) -> Option<usize> {
         let g = self.gap() / 2.0;
-        self.items.iter().position(|i| !i.leaving && x >= i.x - g && x < i.x + i.size + g)
+        self.items.iter().position(|i| !i.leaving && x >= i.x - g && x < i.x + i.size * i.wide + g)
     }
 
     fn index_of(&self, key: &str) -> Option<usize> {
@@ -1244,6 +1328,10 @@ impl Dock {
         }
         if it.stack {
             self.downloads_menu(i);
+            return None;
+        }
+        if it.batteries {
+            self.batteries_menu(i);
             return None;
         }
         if it.launch.as_deref() == Some(APPS_ITEM) {
@@ -1341,6 +1429,9 @@ impl Dock {
             ForgetRecent,
             ToggleRecents,
             ToggleStack,
+            ToggleBatteries,
+            HideBatteries,
+            BtSettings,
         }
         let mut entries: Vec<Entry> = Vec::new();
         let mut acts: Vec<Option<Do>> = Vec::new();
@@ -1356,6 +1447,7 @@ impl Dock {
                 add(Entry::Sep, None);
                 add(Entry::item("Show Recent Apps").checked(self.cfg.show_recents), Some(Do::ToggleRecents));
                 add(Entry::item("Show Downloads Stack").checked(self.cfg.downloads_stack), Some(Do::ToggleStack));
+                add(Entry::item("Show Batteries").checked(self.cfg.dock_batteries), Some(Do::ToggleBatteries));
                 add(Entry::Sep, None);
                 add(Entry::item("Launchpad"), Some(Do::Launchpad));
                 add(Entry::item("Dock Settings…"), Some(Do::Settings));
@@ -1370,6 +1462,9 @@ impl Dock {
                 if it.stack {
                     add(Entry::item("Open Downloads"), Some(Do::Launch));
                     add(Entry::item("Remove from Dock"), Some(Do::HideStack));
+                } else if it.batteries {
+                    add(Entry::item("Bluetooth & devices…"), Some(Do::BtSettings));
+                    add(Entry::item("Remove from Dock"), Some(Do::HideBatteries));
                 } else if it.trash {
                     add(Entry::item("Open"), Some(Do::OpenTrash));
                     add(Entry::item("Empty Recycle Bin"), Some(Do::EmptyTrash));
@@ -1416,7 +1511,7 @@ impl Dock {
                 // centred above the icon, its bottom a little over the icon's top
                 let slide = self.slide();
                 let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + slide - 6.0;
-                anchor = Anchor::Above(((self.win_x() + it.x + it.size / 2.0) * dpi).round() as i32, (top * dpi).round() as i32);
+                anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * dpi).round() as i32, (top * dpi).round() as i32);
             }
         }
         let chosen = self.popup(&entries, anchor, dpi);
@@ -1433,11 +1528,8 @@ impl Dock {
                 unsafe {
                     let _ = SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0);
                 }
-                if let Some(ic) = shell::icon(TRASH, self.icon_px()) {
-                    if let Some(t) = self.items.iter_mut().find(|i| i.trash) {
-                        t.icon = Some(Rc::new(ic));
-                    }
-                }
+                // the full ↔ empty icon arrives with the next refresh
+                shell_tiles_stale();
             }
             Do::Activate(h) => shell::activate(h),
             Do::Launch => {
@@ -1484,6 +1576,18 @@ impl Dock {
                 self.items[i].leaving = true;
                 self.refresh(false);
             }
+            Do::ToggleBatteries => {
+                self.cfg.dock_batteries = !self.cfg.dock_batteries;
+                self.persist();
+                self.refresh(false);
+            }
+            Do::HideBatteries => {
+                self.cfg.dock_batteries = false;
+                self.persist();
+                self.items[i].leaving = true;
+                self.refresh(false);
+            }
+            Do::BtSettings => shell::launch("ms-settings:bluetooth"),
             Do::ForgetRecent => {
                 let key = self.items[i].key.clone();
                 self.cfg.recent.retain(|r| r["Key"] != key.as_str());
@@ -1504,7 +1608,7 @@ impl Dock {
     fn backdrop_tick(&mut self) {
         let (frames, layout) = std::mem::take(&mut self.bd_due);
         self.bd_last = self.clock.elapsed().as_secs_f64();
-        let Some(b) = self.backdrop.as_mut() else { return };
+        let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) else { return };
         if frames {
             b.handled(false);
         }
@@ -1554,7 +1658,7 @@ impl Dock {
             crate::dropfiles::recycle(files);
             return;
         }
-        if it.stack || it.launch.as_deref() == Some(APPS_ITEM) {
+        if it.stack || it.batteries || it.launch.as_deref() == Some(APPS_ITEM) {
             return;
         }
         let aumid = it.aumid.clone().or_else(|| {
@@ -1570,19 +1674,27 @@ impl Dock {
     /// The Downloads stack: its newest files in a menu above the icon (macOS "List" view); click opens one.
     fn downloads_menu(&mut self, i: usize) {
         let Some(dir) = self.items[i].launch.clone() else { return };
-        let mut files: Vec<(std::time::SystemTime, String, String)> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") {
-                    return None;
-                }
-                let md = e.metadata().ok()?;
-                let t = md.created().or_else(|_| md.modified()).ok()?;
-                Some((t, name, e.path().to_string_lossy().into_owned()))
-            }).collect())
-            .unwrap_or_default();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        files.truncate(15);
+        // listed on a worker: the folder can be on a network share or a drive that just went away, and the UI thread
+        // must not wait on that for more than a moment
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = dir.clone();
+        std::thread::spawn(move || {
+            let mut files: Vec<(std::time::SystemTime, String, String)> = std::fs::read_dir(&d)
+                .map(|rd| rd.flatten().filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini") {
+                        return None;
+                    }
+                    let md = e.metadata().ok()?;
+                    let t = md.created().or_else(|_| md.modified()).ok()?;
+                    Some((t, name, e.path().to_string_lossy().into_owned()))
+                }).collect())
+                .unwrap_or_default();
+            files.sort_by(|a, b| b.0.cmp(&a.0));
+            files.truncate(15);
+            let _ = tx.send(files);
+        });
+        let files = rx.recv_timeout(Duration::from_millis(1500)).unwrap_or_default();
         let mut entries: Vec<Entry> = files.iter().map(|f| {
             let t: String = if f.1.chars().count() > 44 { f.1.chars().take(43).chain(Some('…')).collect() } else { f.1.clone() };
             Entry::named(t)
@@ -1594,7 +1706,7 @@ impl Dock {
         entries.push(Entry::item("Open in Explorer"));
         let it = &self.items[i];
         let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
-        let anchor = Anchor::Above(((self.win_x() + it.x + it.size / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
+        let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
         self.wake();
@@ -1602,6 +1714,26 @@ impl Dock {
             Some(c) if c == n - 1 => shell::launch(&dir),
             Some(c) if c < files.len() => shell::launch(&files[c].2),
             _ => {}
+        }
+    }
+
+    /// The Batteries tile was clicked: every device with its charge, like the macOS Batteries widget.
+    fn batteries_menu(&mut self, i: usize) {
+        let (devs, _) = crate::wireless::devices();
+        let mut entries: Vec<Entry> = devs.iter().map(|d| Entry::item(d.name.clone()).gesture(&d.status())).collect();
+        if entries.is_empty() {
+            entries.push(Entry::item("No wireless devices found").enabled(false));
+        }
+        entries.push(Entry::Sep);
+        entries.push(Entry::item("Bluetooth & devices…"));
+        let it = &self.items[i];
+        let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
+        let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
+        let n = entries.len();
+        let chosen = self.popup(&entries, anchor, self.dpi);
+        self.wake();
+        if chosen == Some(n - 1) {
+            shell::launch("ms-settings:bluetooth");
         }
     }
 
@@ -1672,10 +1804,10 @@ impl Dock {
             if it.sep_before {
                 x += gap + 1.0;
             }
-            let center = x + b * it.presence / 2.0;
-            x += (b + gap) * it.presence;
+            let center = x + b * it.wide * it.presence / 2.0;
+            x += (b * it.wide + gap) * it.presence;
             let mut target = 1.0;
-            if hovering {
+            if hovering && it.wide <= 1.0 {
                 let d = (mx - center).abs();
                 if d < r {
                     target = 1.0 + (mag - 1.0) * ((std::f64::consts::PI * d / r).cos() + 1.0) / 2.0;
@@ -1733,10 +1865,10 @@ impl Dock {
             if it.dot != want {
                 settled = false;
             }
-            if hovering && !self.dragging && mx >= x - gap / 2.0 && mx < x + size + gap / 2.0 {
+            if hovering && !self.dragging && mx >= x - gap / 2.0 && mx < x + size * it.wide + gap / 2.0 {
                 self.hovered = Some(idx);
             }
-            x += (b * it.scale + gap) * it.presence;
+            x += (b * it.scale * it.wide + gap) * it.presence;
         }
 
         if self.drag_files {
@@ -1760,6 +1892,31 @@ impl Dock {
         }
 
         self.fan_tick(plate_bottom);
+        if self.cfg.festive() && self.cfg.snow {
+            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
+            let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
+            if near && self.hide < 0.5 && !self.dragging && self.pressed.is_none() {
+                self.snow.brush(mx as f32, my as f32, p);
+            } else {
+                self.snow.pointer_left();
+            }
+            self.snow.step(dt as f32, self.win_h as f32, now);
+            if self.snow.falling() {
+                settled = false;
+            }
+        }
+        // growing back runs on a slow timer, so the dock can sleep in between
+        let grow = self.cfg.festive() && self.cfg.snow && self.snow.growing();
+        if grow != self.snow.timer {
+            self.snow.timer = grow;
+            unsafe {
+                if grow {
+                    SetTimer(self.hwnd, TIMER_SNOW, crate::dock_snow::GROW_MS, None);
+                } else {
+                    let _ = KillTimer(self.hwnd, TIMER_SNOW);
+                }
+            }
+        }
         let want = if self.hovered.is_some() && !self.menu_up && !crate::fan::is_open() { 1.0 } else { 0.0 };
         self.label_alpha = approach(self.label_alpha, want, 1.0 - (-dt * 22.0).exp());
         if self.label_alpha != want {
@@ -1841,6 +1998,7 @@ impl Dock {
                 it.badge_text.as_ref().map_or(0, |t| t.1.data().as_ptr() as u64),
             ]);
         }
+        k.push(self.snow.gen);
         k.push(self.backdrop_gen); // last: a frame differing only here redraws just the glass
         k
     }
@@ -1852,7 +2010,7 @@ impl Dock {
             if it.sep_before {
                 w += gap + 1.0;
             }
-            w += (b * scale(it) + gap) * it.presence;
+            w += (b * scale(it) * it.wide + gap) * it.presence;
         }
         (w - gap).max(0.0)
     }
@@ -1938,7 +2096,7 @@ impl Dock {
             };
             let glass_id = self.glass.as_ref().map_or(0, |g| g.data().as_ptr() as usize);
             let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id)
-                && self.backdrop.as_ref().is_none_or(|b| b.region() == region);
+                && self.backdrop.as_ref().filter(|_| self.cfg.live_glass).is_none_or(|b| b.region() == region);
             if !cached {
                 self.behind = None;
             }
@@ -1953,7 +2111,7 @@ impl Dock {
                     self.wall_strip = Some((region, glass_id, strip));
                 }
                 let mut comp = self.wall_strip.as_ref()?.2.clone();
-                if let Some(b) = self.backdrop.as_mut() {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if self.hidden {
                         b.clear();
                     } else {
@@ -2050,6 +2208,10 @@ impl Dock {
                 paint.shader = g;
                 pm.stroke_path(&rim, &paint, &hair, base, None);
             }
+            if self.cfg.festive() && self.cfg.snow {
+                // Christmas: snow lying along the top of the dock (the pointer brushes it off)
+                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: RADIUS as f32 }, !self.system_dark);
+            }
         }
         for &sx in &self.seps {
             if let Some(r) = Rect::from_xywh(sx as f32, pt + 11.0, 1.0, phgt - 22.0) {
@@ -2071,6 +2233,7 @@ impl Dock {
             v
         };
         let mut badges_to_draw = Vec::new();
+        let festive = self.cfg.festive();
         for &idx in &order {
             let it = &self.items[idx];
             if it.size < 0.5 {
@@ -2096,7 +2259,7 @@ impl Dock {
                 (it.presence * 1.3).min(1.0)
             };
             if let Some(ic) = &it.icon {
-                let s = (it.size / ic.width() as f64) as f32;
+                let s = (it.size / ic.height() as f64) as f32;
                 let tf = base.pre_translate(ix as f32, iy as f32).pre_scale(s, s);
                 let pp = PixmapPaint { opacity: opacity as f32, quality: FilterQuality::Bilinear, ..Default::default() };
                 pm.draw_pixmap(0, 0, ic.as_ref().as_ref(), &pp, tf, None);
@@ -2107,7 +2270,11 @@ impl Dock {
                 if let Some(c) = PathBuilder::from_circle((ix + it.size / 2.0) as f32, (plate_bottom - 3.5) as f32, 2.2) {
                     let mut paint = Paint::default();
                     paint.anti_alias = true;
-                    if it.dot_dark {
+                    if festive {
+                        // Christmas: fairy lights in red, green and gold along the dock (BGRA)
+                        let (b, g, r) = [(0x3A, 0x3A, 0xE8), (0x58, 0xB8, 0x2E), (0x40, 0xC4, 0xF5)][idx % 3];
+                        paint.set_color(Color::from_rgba8(b, g, r, (0xF0 as f64 * a) as u8));
+                    } else if it.dot_dark {
                         paint.set_color(Color::from_rgba8(0x22, 0x1C, 0x1C, (0xC0 as f64 * a) as u8));
                     } else {
                         paint.set_color(Color::from_rgba8(0xF2, 0xF2, 0xF2, (0xE0 as f64 * a) as u8));
@@ -2154,7 +2321,7 @@ impl Dock {
         if let (Some(i), Some((_, txt))) = (self.hovered, &self.label) {
             let it = &self.items[i];
             let (lw, lh) = (txt.width() as f64 / dpi + 22.0, txt.height() as f64 / dpi + 10.0);
-            let lx = (it.x + it.size / 2.0 - lw / 2.0).clamp(4.0, (self.win_w - lw - 4.0).max(4.0));
+            let lx = (it.x + it.size * it.wide / 2.0 - lw / 2.0).clamp(4.0, (self.win_w - lw - 4.0).max(4.0));
             self.label_at = (lx, plate_bottom - PAD - it.size - lh - 10.0, lw, lh);
         }
         if self.label_alpha > 0.01 {
@@ -2174,6 +2341,9 @@ impl Dock {
             }
         }
 
+        if self.cfg.festive() && self.cfg.snow {
+            self.snow.draw_flakes(&mut pm, base, self.win_h as f32, !self.system_dark);
+        }
         }
         if let Some(o) = &over {
             gfx::over_sparse(pm.data_mut(), o.data());
@@ -2279,7 +2449,7 @@ impl Dock {
                 }
             }
             DockEv::BackdropRecheck => {
-                if let Some(b) = self.backdrop.as_mut() {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if !self.hidden && b.update(b.region()) {
                         self.backdrop_gen += 1;
                         self.wake();
@@ -2289,6 +2459,14 @@ impl Dock {
             DockEv::BackdropTick => {
                 self.bd_timer = false;
                 self.backdrop_tick();
+            }
+            DockEv::BackdropReady => {
+                if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
+                    if b.take() && !self.hidden {
+                        self.backdrop_gen += 1;
+                        self.wake();
+                    }
+                }
             }
             DockEv::Flash(h) => self.wants_attention(HWND(h as *mut _)),
             // Windows sends a burst while monitors come and go: settle first
@@ -2311,6 +2489,82 @@ impl Dock {
         }
         None
     }
+}
+
+/// What the shell worker found for the Trash and Downloads tiles.
+#[derive(Default)]
+struct ShellTiles {
+    gen: u64,
+    downloads: Option<String>,
+    downloads_icon: Option<Pixmap>,
+    trash_icon: Option<Pixmap>,
+}
+
+struct TileState {
+    /// (configured Downloads folder, icon px) of the last request
+    key: Option<(Option<String>, u32)>,
+    busy: bool,
+    done: Option<Instant>,
+    last: Option<ShellTiles>,
+}
+
+static TILES: Mutex<TileState> = Mutex::new(TileState { key: None, busy: false, done: None, last: None });
+
+/// The Trash and Downloads tiles, resolved on a worker thread. The Downloads folder can be on a drive that is gone or
+/// on a network share, where even the existence check stalls for seconds, and the dock's refresh runs on the UI
+/// thread every 700 ms: that froze 0.6.3 on 6 Dec 2026 (hang.log: Dock::refresh → Path::is_dir). A new lookup starts
+/// when the last answer is older than `max_age` or was for another folder or icon size, never two at once, so a
+/// stuck one only keeps the old answer. Returns the newest answer when it is newer than `seen`. `wait` (the first
+/// refresh) waits up to 300 ms so the tiles are there from the start.
+fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64, wait: bool) -> Option<ShellTiles> {
+    let lock = || TILES.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut t = lock();
+        let key = (configured.clone(), px);
+        let stale = t.key.as_ref() != Some(&key) || t.done.is_none_or(|d| d.elapsed() >= max_age);
+        if stale && !t.busy {
+            t.busy = true;
+            t.key = Some(key);
+            // each part is published as soon as it is known, so a stalled Downloads drive cannot hold up the Trash
+            fn publish(f: impl FnOnce(&mut ShellTiles)) {
+                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
+                let mut l = t.last.take().unwrap_or_default();
+                l.gen += 1;
+                f(&mut l);
+                t.last = Some(l);
+            }
+            std::thread::spawn(move || {
+                let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+                let trash_icon = shell::icon(TRASH, px);
+                publish(|l| l.trash_icon = trash_icon);
+                let downloads = configured.filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
+                let downloads_icon = downloads.as_deref().and_then(|d| shell::icon(d, px));
+                publish(|l| {
+                    l.downloads = downloads;
+                    l.downloads_icon = downloads_icon;
+                });
+                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
+                t.busy = false;
+                t.done = Some(Instant::now());
+            });
+        }
+    }
+    let end = Instant::now() + Duration::from_millis(if wait { 300 } else { 0 });
+    loop {
+        {
+            let t = lock();
+            if !t.busy || Instant::now() >= end {
+                let l = t.last.as_ref().filter(|l| l.gen != seen)?;
+                return Some(ShellTiles { gen: l.gen, downloads: l.downloads.clone(), downloads_icon: l.downloads_icon.clone(), trash_icon: l.trash_icon.clone() });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Makes the next refresh look the tiles up again (after emptying the Recycle Bin).
+fn shell_tiles_stale() {
+    TILES.lock().unwrap_or_else(|e| e.into_inner()).done = None;
 }
 
 /// The user's Downloads folder (FOLDERID_Downloads, so a moved folder is found too).
@@ -2347,6 +2601,8 @@ fn dot_dark_on(px: &[u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, was_dark: bo
     let l = (n > 0).then(|| sum / n as f64)?;
     Some(if was_dark { l > 0.45 } else { l > 0.53 })
 }
+
+
 
 #[cfg(test)]
 mod dot_tests {

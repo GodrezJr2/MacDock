@@ -38,7 +38,7 @@ pub fn set_motion(on: bool) {
     MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn motion() -> bool {
+pub fn motion() -> bool {
     MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -123,6 +123,8 @@ pub enum Cmd {
     OpenWifi,
     /// close and keep this app in the dock
     Pin(String),
+    /// close and put this text on the clipboard (Spotlight's sums)
+    Copy(String),
     /// window panels only (traffic lights): minimize, and fill the screen / back
     Minimize,
     Zoom,

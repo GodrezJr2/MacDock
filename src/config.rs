@@ -30,26 +30,31 @@ pub struct Config {
     /// ({Key, Launch, Exe, Aumid, Name}).
     pub recent: Vec<Value>,
     pub show_recents: bool,
+    /// Ask GitHub for a newer MacDock release at start and every 6 hours (nothing installs without a click).
+    pub update_check: bool,
     /// Hovering an app with two or more windows fans their snapshots out above its icon.
     pub window_fan: bool,
     /// A tap of the Windows key opens Spotlight instead of Start.
     pub win_spotlight: bool,
+    /// Christmas touches (snow, festive dock dots, calendar countdown): "auto" (December only), "on", "off"
+    pub seasonal: String,
+    /// snow drifting through the menu bar while the Christmas theme is on
+    pub snow: bool,
     /// A Downloads folder item before the Trash; click lists the newest files.
     pub downloads_stack: bool,
+    /// A Batteries tile before Downloads: the charge of wireless mice, keyboards and headsets (wireless.rs).
+    pub dock_batteries: bool,
     /// The battery percentage next to the battery icon (off like macOS; still shown at 20% or less).
     pub battery_percent: bool,
     /// Show a dock on secondary monitors, in addition to the primary monitor.
     pub secondary_docks: bool,
     /// macOS-style widgets on the desktop (clock, date, battery, system).
     pub desktop_widgets: bool,
-    /// Desktop widgets items in 4 slots: "clock", "digital_clock", "date", "battery", "system", "none"
-    pub widget_items: Vec<String>,
-    /// Widget screen position: "top-right", "top-left", "bottom-right", "bottom-left", "custom"
-    pub widget_position: String,
-    /// Custom widget offset (X, Y) screen coordinates when dragged freely
-    pub widget_offset: Option<(i32, i32)>,
+    // the widget layout is its own "Widgets" object (widget_cfg.rs), written by the widget window
     /// macOS-style Alt+Tab: one icon per app in a frosted panel (replaces the Windows switcher).
     pub app_switcher: bool,
+    /// Alt+Tab lists only the windows on the monitor it opens on (and the current virtual desktop always).
+    pub switcher_this_screen: bool,
     /// How long the Genie minimize takes, in ms (restoring takes a little less).
     pub genie_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
@@ -60,6 +65,9 @@ pub struct Config {
     pub hide_speed: f64,
     /// Snap instead of animating: magnification, auto-hide and a very short minimize.
     pub reduce_motion: bool,
+    /// The dock's glass shows the app windows behind it, captured live (backdrop.rs). Off: the wallpaper only,
+    /// for GPUs or drivers that struggle with window capture.
+    pub live_glass: bool,
     /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
     pub language: String,
     pub interface_font: String,
@@ -87,6 +95,20 @@ impl Config {
     }
 
     /// Genie length in seconds for a minimize (false) or a restore (true).
+    /// The Christmas theme is on now: always, never, or (auto) through December.
+    pub fn festive(&self) -> bool {
+        match self.seasonal.as_str() {
+            "on" => true,
+            "off" => false,
+            _ => unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wMonth == 12,
+        }
+    }
+
+    /// Snow is falling: the theme is on, snow is wanted and motion is not reduced.
+    pub fn snowing(&self) -> bool {
+        self.snow && !self.reduce_motion && self.festive()
+    }
+
     pub fn genie_secs(&self, restore: bool) -> f64 {
         let s = if self.reduce_motion { 0.15 } else { self.genie_ms / 1000.0 };
         if restore { s * 0.5 / 0.56 } else { s }
@@ -135,14 +157,16 @@ impl Default for Config {
             icon_overrides: Map::new(),
             recent: Vec::new(),
             show_recents: true,
+            update_check: true,
             window_fan: true,
             win_spotlight: false,
+            seasonal: "auto".into(),
+            snow: true,
             downloads_stack: true,
+            dock_batteries: true,
             desktop_widgets: true,
-            widget_items: vec!["clock".into(), "date".into(), "battery".into(), "system".into()],
-            widget_position: "top-right".into(),
-            widget_offset: None,
             app_switcher: true,
+            switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
@@ -150,6 +174,7 @@ impl Default for Config {
             hide_delay_ms: 350.0,
             hide_speed: 1.0,
             reduce_motion: false,
+            live_glass: true,
             language: "auto".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
@@ -197,14 +222,26 @@ impl Config {
         b("AiUsage", &mut c.ai_usage);
         b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
+        b("UpdateCheck", &mut c.update_check);
         b("WindowFan", &mut c.window_fan);
         b("WinKeySpotlight", &mut c.win_spotlight);
+        b("Snow", &mut c.snow);
         b("DownloadsStack", &mut c.downloads_stack);
+        b("DockBatteries", &mut c.dock_batteries);
         b("BatteryPercent", &mut c.battery_percent);
         b("SecondaryDocks", &mut c.secondary_docks);
         b("DesktopWidgets", &mut c.desktop_widgets);
         b("AppSwitcher", &mut c.app_switcher);
+        b("SwitcherThisScreen", &mut c.switcher_this_screen);
         b("ReduceMotion", &mut c.reduce_motion);
+        // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
+        b("DockLiquidGlass", &mut c.live_glass);
+        b("LiveGlass", &mut c.live_glass);
+        if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
+            if ["auto", "on", "off"].contains(&s.as_str()) {
+                c.seasonal = s;
+            }
+        }
         let mut f = |k: &str, d: &mut f64, lo: f64, hi: f64| {
             if let Some(x) = v.remove(k).and_then(|x| x.as_f64()) {
                 *d = x.clamp(lo, hi);
@@ -243,27 +280,6 @@ impl Config {
         if let Some(x) = v.remove("Magnify").and_then(|x| x.as_f64()) {
             c.magnify = x.clamp(MAGNIFY.0, MAGNIFY.1);
         }
-        if let Some(Value::Array(items)) = v.remove("WidgetItems") {
-            let loaded: Vec<String> = items.iter().filter_map(|x| x.as_str().map(String::from)).collect();
-            if !loaded.is_empty() {
-                c.widget_items = loaded;
-            }
-        }
-        while c.widget_items.len() < 4 {
-            c.widget_items.push("none".into());
-        }
-        if let Some(pos) = v.remove("WidgetPosition").and_then(|x| x.as_str().map(String::from)) {
-            if ["top-right", "top-left", "bottom-right", "bottom-left", "custom"].contains(&pos.as_str()) {
-                c.widget_position = pos;
-            }
-        }
-        if let Some(Value::Array(arr)) = v.remove("WidgetOffset") {
-            if arr.len() >= 2 {
-                if let (Some(x), Some(y)) = (arr[0].as_i64(), arr[1].as_i64()) {
-                    c.widget_offset = Some((x as i32, y as i32));
-                }
-            }
-        }
         c.extra = v;
         // docks set up before the Apps item existed get it once, after Finder (File Explorer) as on macOS;
         // removed later, it stays removed
@@ -301,21 +317,24 @@ impl Config {
             "IconOverrides": self.icon_overrides,
             "Recent": self.recent,
             "ShowRecents": self.show_recents,
+            "UpdateCheck": self.update_check,
             "WindowFan": self.window_fan,
             "WinKeySpotlight": self.win_spotlight,
+            "Seasonal": self.seasonal,
+            "Snow": self.snow,
             "DownloadsStack": self.downloads_stack,
+            "DockBatteries": self.dock_batteries,
             "BatteryPercent": self.battery_percent,
             "SecondaryDocks": self.secondary_docks,
             "DesktopWidgets": self.desktop_widgets,
-            "WidgetItems": self.widget_items,
-            "WidgetPosition": self.widget_position,
-            "WidgetOffset": self.widget_offset.map(|(x, y)| vec![x, y]),
             "AppSwitcher": self.app_switcher,
+            "SwitcherThisScreen": self.switcher_this_screen,
             "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
             "AutoHideSpeed": self.hide_speed,
             "ReduceMotion": self.reduce_motion,
+            "LiveGlass": self.live_glass,
             "Language": self.language,
             "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,
@@ -328,17 +347,14 @@ impl Config {
 
     pub fn save(&self) {
         let mut val = self.to_value();
-        // Preserve any widget fields that may have been saved to disk by the widget window,
-        // so saving from the dock does not overwrite user's widget position/items with stale in-memory values.
-        if let Some(Value::Object(disk_map)) = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
-        {
+        // the widget window writes its layout on its own: keep what is on disk, not the copy read at start
+        if let Some(Value::Object(disk_map)) = read_disk() {
             if let Value::Object(ref mut m) = val {
-                for key in ["WidgetItems", "WidgetPosition", "WidgetOffset"] {
-                    if let Some(v) = disk_map.get(key) {
-                        m.insert(key.to_string(), v.clone());
-                    }
+                for key in ["Widgets", "WidgetItems", "WidgetPosition", "WidgetOffset"] {
+                    match disk_map.get(key) {
+                        Some(v) => m.insert(key.to_string(), v.clone()),
+                        None => m.remove(key),
+                    };
                 }
             }
         }
@@ -348,36 +364,27 @@ impl Config {
         }
     }
 
-    /// Save widget customization and position without touching or overwriting other dock settings.
-    pub fn save_widget_layout(items: &[String], position: &str, offset: Option<(i32, i32)>) {
-        let mut disk_val = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
-            .unwrap_or_else(|| Config::default().to_value());
-        if let Value::Object(ref mut m) = disk_val {
-            m.insert("WidgetItems".into(), json!(items));
-            m.insert("WidgetPosition".into(), json!(position));
-            m.insert("WidgetOffset".into(), json!(offset.map(|(x, y)| vec![x, y])));
-        }
-        let _ = std::fs::create_dir_all(dir());
-        if let Ok(s) = serde_json::to_string_pretty(&disk_val) {
-            write_atomic(&s);
-        }
-    }
+}
 
-    #[allow(dead_code)]
-    pub fn widget_item(&self, slot: usize) -> &str {
-        if slot < self.widget_items.len() {
-            &self.widget_items[slot]
-        } else {
-            match slot {
-                0 => "clock",
-                1 => "date",
-                2 => "battery",
-                3 => "system",
-                _ => "none",
-            }
-        }
+/// The Alt+Tab "this screen only" switch as it is on disk now (read per Alt+Tab, so it applies at once).
+pub fn switcher_this_screen() -> bool {
+    read_disk().and_then(|v| v.get("SwitcherThisScreen").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_this_screen)
+}
+
+/// config.json as it is on disk now.
+pub fn read_disk() -> Option<Value> {
+    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())
+}
+
+/// Set one top-level key in config.json, leaving the rest as it is on disk.
+pub fn save_key(key: &str, value: Value) {
+    let mut disk = read_disk().unwrap_or_else(|| Config::default().to_value());
+    if let Value::Object(ref mut m) = disk {
+        m.insert(key.into(), value);
+    }
+    let _ = std::fs::create_dir_all(dir());
+    if let Ok(s) = serde_json::to_string_pretty(&disk) {
+        write_atomic(&s);
     }
 }
 
@@ -418,20 +425,17 @@ mod tests {
     }
 
     #[test]
-    fn widgets_default_and_round_trip() {
-        let default = Config::default();
-        assert_eq!(default.widget_items, vec!["clock", "date", "battery", "system"]);
-        assert_eq!(default.widget_position, "top-right");
-        assert_eq!(default.widget_offset, None);
-
-        let parsed = Config::from_value(Some(json!({
-            "WidgetItems": ["digital_clock", "system", "none", "battery"],
-            "WidgetPosition": "bottom-left",
-            "WidgetOffset": [150, 300],
-            "AppsInDock": true
-        }))).unwrap();
-        assert_eq!(parsed.widget_items, vec!["digital_clock", "system", "none", "battery"]);
-        assert_eq!(parsed.widget_position, "bottom-left");
-        assert_eq!(parsed.widget_offset, Some((150, 300)));
+    fn live_glass_default_on_and_takes_the_guessed_name() {
+        assert!(Config::default().live_glass);
+        let off = Config::from_value(Some(json!({ "LiveGlass": false, "AppsInDock": true }))).unwrap();
+        assert!(!off.live_glass);
+        // #12 wrote "DockLiquidGlass": it now works, and is saved back under the real name
+        let guessed = Config::from_value(Some(json!({ "DockLiquidGlass": false, "AppsInDock": true }))).unwrap();
+        assert!(!guessed.live_glass);
+        let saved = guessed.to_value();
+        assert_eq!(saved["LiveGlass"], Value::Bool(false));
+        assert!(saved.get("DockLiquidGlass").is_none());
+        let both = Config::from_value(Some(json!({ "DockLiquidGlass": false, "LiveGlass": true, "AppsInDock": true }))).unwrap();
+        assert!(both.live_glass);
     }
 }

@@ -308,6 +308,8 @@ pub struct AppWindow {
 #[derive(Default)]
 pub struct Shell {
     procs: HashMap<u32, (Option<String>, Option<String>)>,
+    /// window_identity per window: (first seen, last asked, AUMID, relaunch command)
+    idents: HashMap<isize, (std::time::Instant, std::time::Instant, Option<String>, Option<String>)>,
 }
 
 impl Shell {
@@ -340,6 +342,8 @@ impl Shell {
         if self.procs.len() > 400 {
             self.procs.clear();
         }
+        let now = std::time::Instant::now();
+        let mut seen: Vec<isize> = Vec::new();
         let mut all: Vec<HWND> = Vec::new();
         unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::Win32::Foundation::BOOL {
             (*(l.0 as *mut Vec<HWND>)).push(h);
@@ -384,7 +388,8 @@ impl Shell {
                 }
                 let (mut exe, paumid) = self.process_info(pid);
                 let frame = class == "ApplicationFrameWindow";
-                let (waumid, window_relaunch) = window_identity(h);
+                let (waumid, window_relaunch) = self.identity(h, now);
+                seen.push(h.0 as isize);
                 let mut aumid = waumid.clone().or(paumid);
                 if frame {
                     // the real app lives in a child CoreWindow owned by another process
@@ -413,7 +418,28 @@ impl Shell {
                 out.push(AppWindow { hwnd: h, pid, exe, aumid, window_aumid: waumid, profile_directory, title });
             }
         }
+        self.idents.retain(|k, _| seen.contains(k));
         out
+    }
+
+    /// window_identity, asked again only every few seconds once the window has settled (an app such as Chrome sets
+    /// its per-profile AUMID just after the window appears) and never while the window's app is hung, since the
+    /// lookup runs on the UI thread at every dock refresh.
+    fn identity(&mut self, h: HWND, now: std::time::Instant) -> (Option<String>, Option<String>) {
+        let key = h.0 as isize;
+        if let Some(e) = self.idents.get(&key) {
+            let young = now.duration_since(e.0).as_secs_f64() < 6.0;
+            let fresh = now.duration_since(e.1).as_secs_f64() < 5.0;
+            if (!young && fresh) || unsafe { IsHungAppWindow(h) }.as_bool() {
+                return (e.2.clone(), e.3.clone());
+            }
+        } else if unsafe { IsHungAppWindow(h) }.as_bool() {
+            return (None, None);
+        }
+        let (aumid, relaunch) = window_identity(h);
+        let first = self.idents.get(&key).map_or(now, |e| e.0);
+        self.idents.insert(key, (first, now, aumid.clone(), relaunch.clone()));
+        (aumid, relaunch)
     }
 }
 
@@ -481,18 +507,52 @@ pub fn minimize(h: HWND) {
     }
 }
 
-/// Un-minimizes a window. ShowWindow is refused (ERROR_ACCESS_DENIED) for an elevated window,
-/// e.g. an Administrator PowerShell, because UIPI blocks a medium-integrity dock from it,
-/// but WM_SYSCOMMAND passes through, so that is the fallback.
+/// Un-minimizes a window. ShowWindowAsync, because a plain ShowWindow on another app's window waits until that app
+/// handles it, so an app that is busy or hung would freeze the dock or Alt+Tab with it. It is refused
+/// (ERROR_ACCESS_DENIED) for an elevated window, e.g. an Administrator PowerShell, because UIPI blocks a
+/// medium-integrity dock from it, but WM_SYSCOMMAND passes through, so that is the fallback.
 pub fn restore(h: HWND) {
     unsafe {
         if !IsIconic(h).as_bool() {
             return;
         }
-        let _ = ShowWindow(h, SW_RESTORE);
-        if IsIconic(h).as_bool() {
+        if !ShowWindowAsync(h, SW_RESTORE).as_bool() {
             let _ = PostMessageW(h, WM_SYSCOMMAND, windows::Win32::Foundation::WPARAM(SC_RESTORE as usize), LPARAM(0));
         }
+    }
+}
+
+/// Puts text on the clipboard; false when the clipboard is busy.
+pub fn copy_text(s: &str) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let w: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2).ok().is_some_and(|h| {
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+            let _ = GlobalUnlock(h);
+            // the clipboard owns the memory from here; on failure it is a few bytes left behind
+            SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(h.0)).is_ok()
+        });
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Raises a window without waiting on its app (BringWindowToTop would, and blocks on a hung one).
+fn raise(h: HWND) {
+    unsafe {
+        let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
 }
 
@@ -500,20 +560,26 @@ pub fn activate(h: HWND) {
     restore(h);
     unsafe {
         if SetForegroundWindow(h).as_bool() {
-            let _ = BringWindowToTop(h);
+            raise(h);
             return;
         }
         // an empty input makes us the last input again, which is what SetForegroundWindow checks
         SendInput(&[INPUT::default()], size_of::<INPUT>() as i32);
         if SetForegroundWindow(h).as_bool() {
-            let _ = BringWindowToTop(h);
+            raise(h);
             return;
         }
-        let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        // sharing input with a hung foreground app would hang us with it
+        let fg = GetForegroundWindow();
+        if IsHungAppWindow(fg).as_bool() {
+            raise(h);
+            return;
+        }
+        let fg_thread = GetWindowThreadProcessId(fg, None);
         let me = GetCurrentThreadId();
         let _ = AttachThreadInput(me, fg_thread, true);
         let _ = SetForegroundWindow(h);
-        let _ = BringWindowToTop(h);
+        raise(h);
         let _ = AttachThreadInput(me, fg_thread, false);
     }
 }

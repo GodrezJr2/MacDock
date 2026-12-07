@@ -337,16 +337,25 @@ impl State {
             self.since_walk = 0;
             self.hot.clear();
             let recent = SystemTime::now() - Duration::from_secs(3600);
+            let mut live: HashSet<PathBuf> = HashSet::new();
             for (dir, claude) in [(&claude_dir, true), (&codex_dir, false)] {
                 let mut files = Vec::new();
                 walk(dir, since, &mut files);
                 for (f, t) in files {
                     self.read(&f, claude);
                     if t >= recent {
-                        self.hot.push((f, claude));
+                        self.hot.push((f.clone(), claude));
                     }
+                    live.insert(f);
                 }
             }
+            // logs that went quiet before the kept window hold nothing that is still counted: forget them, or a
+            // dock that runs for weeks keeps one entry per session ever written (if one is written to again, it is
+            // read from the start, and its old lines fall outside the window)
+            let index = codex_dir.with_file_name("session_index.jsonl");
+            self.tails.retain(|p, _| live.contains(p) || *p == index);
+            self.codex_seen.retain(|p, _| live.contains(p));
+            self.codex_ids.retain(|p, _| live.contains(p));
         } else {
             for (f, claude) in std::mem::take(&mut self.hot) {
                 self.read(&f, claude);

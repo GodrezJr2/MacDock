@@ -149,8 +149,9 @@ pub fn hide() {
             let mut d = data(main, state | ABS_AUTOHIDE);
             appbar_message(ABM_SETSTATE, &mut d);
         }
+        // async: a busy Explorer must not stall the dock's refresh, which calls this through keep_hidden
         for b in bars() {
-            let _ = ShowWindow(b, SW_HIDE);
+            let _ = ShowWindowAsync(b, SW_HIDE);
         }
     }
     HIDDEN.set(true);

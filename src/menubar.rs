@@ -139,6 +139,10 @@ fn power() -> Option<(u8, bool, bool)> {
 pub enum Net {
     Wifi(u8), // bars 0-3
     Wired,
+    /// connected, but no internet (local network only, or a captive portal not signed in yet)
+    WifiLimited,
+    WiredLimited,
+    /// nothing connected
     Off,
 }
 
@@ -165,6 +169,21 @@ pub mod net {
         }
     }
 
+    /// The best connected network right now as (is Wi-Fi, reaches the internet); None when nothing is connected.
+    pub fn link() -> Option<(bool, bool)> {
+        use windows::Networking::Connectivity::ConnectionProfile;
+        let rate = |p: &ConnectionProfile| -> Option<(bool, bool, i32)> {
+            let l = p.GetNetworkConnectivityLevel().ok()?;
+            (l != NetworkConnectivityLevel::None).then(|| (p.IsWlanConnectionProfile().unwrap_or(false), l == NetworkConnectivityLevel::InternetAccess, l.0))
+        };
+        if let Some((w, i, _)) = NetworkInformation::GetInternetConnectionProfile().ok().and_then(|p| rate(&p)) {
+            return Some((w, i));
+        }
+        // no internet profile: is anything connected at all (a LAN without internet, a Wi-Fi behind a portal)?
+        let all = NetworkInformation::GetConnectionProfiles().ok()?;
+        (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).filter_map(|p| rate(&p)).max_by_key(|r| (r.2, r.0)).map(|(w, i, _)| (w, i))
+    }
+
     /// On a wired (or other non-Wi-Fi) connection.
     pub fn wired() -> bool {
         let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return false };
@@ -175,10 +194,12 @@ pub mod net {
 }
 
 fn read_net() -> Net {
-    match net::current() {
-        Some((_, b)) => Net::Wifi(b),
-        None if net::wired() => Net::Wired,
+    match net::link() {
         None => Net::Off,
+        Some((true, true)) => Net::Wifi(net::current().map_or(3, |c| c.1)),
+        Some((false, true)) => Net::Wired,
+        Some((true, false)) => Net::WifiLimited,
+        Some((false, false)) => Net::WiredLimited,
     }
 }
 
@@ -198,6 +219,8 @@ fn watch_net() {
                     Net::Wifi(b) => b.min(3),
                     Net::Wired => 4,
                     Net::Off => 5,
+                    Net::WifiLimited => 6,
+                    Net::WiredLimited => 7,
                 };
                 NET.store(c, std::sync::atomic::Ordering::Relaxed);
                 std::thread::sleep(Duration::from_secs(5));
@@ -212,6 +235,8 @@ fn net_now() -> Option<Net> {
         b @ 0..=3 => Some(Net::Wifi(b)),
         4 => Some(Net::Wired),
         5 => Some(Net::Off),
+        6 => Some(Net::WifiLimited),
+        7 => Some(Net::WiredLimited),
         _ => None,
     }
 }
@@ -1041,7 +1066,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 let t = self.battery_text();
                 if t.is_empty() { 26.0 } else { self.text_w(&t, self.font(400)) + 6.0 + 26.0 }
             }
-            Item::Net => 17.0,
+            Item::Net => if matches!(self.net, Net::WifiLimited | Net::WiredLimited) { 17.0 + NET_BANG } else { 17.0 },
             Item::Search => self.text_w("\u{E721}", self.glyph_font(GLYPH_PX)),
             Item::Apps => self.text_w("\u{F0E2}", self.glyph_font(GLYPH_PX)),
             Item::Cc => 17.0,
@@ -1143,7 +1168,15 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Net => match self.net {
                     Net::Wired => self.draw_text(&mut content, "\u{E839}", self.glyph_font(GLYPH_PX), cx, mid),
                     Net::Wifi(b) => draw_wifi(&mut content, cx, mid - 6.25 * dpi, 17.0 * dpi, 12.5 * dpi, b, false),
-                    Net::Off => draw_wifi(&mut content, cx, mid - 6.25 * dpi, 17.0 * dpi, 12.5 * dpi, 0, true),
+                    Net::WifiLimited => {
+                        draw_wifi(&mut content, cx, mid - 6.25 * dpi, 17.0 * dpi, 12.5 * dpi, 0, true);
+                        draw_bang(&mut content, cx + (17.0 + NET_BANG as f32 * 0.55) * dpi, mid - 6.25 * dpi, 12.5 * dpi);
+                    }
+                    Net::WiredLimited => {
+                        self.draw_text(&mut content, "\u{E839}", self.glyph_font(GLYPH_PX), cx, mid);
+                        draw_bang(&mut content, cx + (17.0 + NET_BANG as f32 * 0.55) * dpi, mid - 6.25 * dpi, 12.5 * dpi);
+                    }
+                    Net::Off => draw_wifi_slashed(&mut content, cx, mid - 6.25 * dpi, 17.0 * dpi, 12.5 * dpi),
                 },
                 Item::Search => self.draw_text(&mut content, "\u{E721}", self.glyph_font(GLYPH_PX), cx, mid),
                 Item::Apps => self.draw_text(&mut content, "\u{F0E2}", self.glyph_font(GLYPH_PX), cx, mid),
@@ -1291,6 +1324,38 @@ pub fn draw_wifi(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, bars: u8, off:
     }
 }
 
+/// Room (DIPs) for the "!" after a network icon that has no internet.
+const NET_BANG: f64 = 5.0;
+
+/// A small "!" centred on x, top at y, h tall: connected, but no internet.
+pub fn draw_bang(pm: &mut Pixmap, x: f32, y: f32, h: f32) {
+    let width = (h * 0.16).max(1.4);
+    let stroke = Stroke { width, line_cap: LineCap::Round, ..Default::default() };
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, y + h * 0.12);
+    pb.line_to(x, y + h * 0.58);
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &white(255), &stroke, Transform::identity(), None);
+    }
+    if let Some(c) = PathBuilder::from_circle(x, y + h * 0.86, width * 0.62) {
+        pm.fill_path(&c, &white(255), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Wi-Fi with nothing connected: the dimmed fan crossed out.
+pub fn draw_wifi_slashed(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    draw_wifi(pm, x, y, w, h, 0, true);
+    let width = (h * 0.14).max(1.2);
+    let stroke = Stroke { width, line_cap: LineCap::Round, ..Default::default() };
+    let (cx, s) = (x + w / 2.0, h * 0.5);
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - s, y + h * 0.02);
+    pb.line_to(cx + s, y + h * 1.0);
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &white(255), &stroke, Transform::identity(), None);
+    }
+}
+
 /// AI usage: a ring filled to the worst limit's percentage (colour by level), a dot in the middle while tokens burn.
 fn draw_ai_ring(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, dpi: f32, pct: Option<f64>, live: bool) {
     let sw = 1.9 * dpi;
@@ -1380,5 +1445,30 @@ pub fn draw_battery(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, pct: u8, pl
             pm.stroke_path(&p, &rim, &s, Transform::identity(), None);
             pm.fill_path(&p, &white(255), FillRule::Winding, Transform::identity(), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod net_icon_tests {
+    use super::*;
+
+    /// The network icon states side by side on a dark strip, to target/net_icons.png
+    /// (cargo test net_icons_snapshot -- --ignored).
+    #[test]
+    #[ignore]
+    fn net_icons_snapshot() {
+        let s = 4.0f32; // big, to judge the shapes
+        let (w, h) = ((5.0 * 30.0 * s) as u32, (24.0 * s) as u32);
+        let mut pm = Pixmap::new(w, h).unwrap();
+        pm.fill(Color::from_rgba8(40, 44, 52, 255));
+        let (y, ih) = (6.0 * s, 12.5 * s);
+        draw_wifi(&mut pm, 6.0 * s, y, 17.0 * s, ih, 3, false);
+        draw_wifi(&mut pm, 36.0 * s, y, 17.0 * s, ih, 0, true);
+        draw_bang(&mut pm, (36.0 + 17.0 + NET_BANG as f32 * 0.55) * s, y, ih);
+        draw_wifi_slashed(&mut pm, 66.0 * s, y, 17.0 * s, ih);
+        draw_wifi(&mut pm, 96.0 * s, y, 17.0 * s, ih, 1, false);
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let path = format!(r"{}/target/net_icons.png", env!("CARGO_MANIFEST_DIR"));
+        assert!(crate::gfx::save_png(&path, w, h, pm.data()));
     }
 }

@@ -34,7 +34,7 @@ static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
 static LAST_SAVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_WIFI: Mutex<String> = Mutex::new(String::new());
 
-fn session() -> Option<Session> {
+pub(crate) fn session() -> Option<Session> {
     let mut m = MANAGER.lock().unwrap();
     if m.is_none() {
         *m = Manager::RequestAsync().and_then(|o| o.get()).ok();
