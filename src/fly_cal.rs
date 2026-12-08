@@ -2,6 +2,7 @@
 //! rows for the notification centre and the date & time settings.
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
+pub(crate) mod chinese;
 
 use crate::flyout::{white, Cmd, Content, Ui, ACCENT4};
 
@@ -103,6 +104,19 @@ impl Content for CalFly {
         let date = if chinese { format!("{ty}年{tm}月{td}日 星期{}", heads[weekday_index]) } else { format!("{wd}, {td} {} {ty}", MONTHS[(tm - 1) as usize]) };
         ui.text_mid(2.0, 9.0, &date, 13.0, 600, white(0xF2), w - 4.0);
         let mut y = 26.0;
+        if let Some(info) = chinese::day(crate::i18n::lang(), ty, tm, td) {
+            ui.text_mid(2.0, y + 1.0, &info.lunar, 12.0, 400, white(0xBC), w - 4.0);
+            let mut x = 10.0 + ui.text_w(&info.lunar, 12.0, 400);
+            for (name, color) in &info.events {
+                ui.text_mid(x, y + 1.0, name, 12.0, 600, color.ink(), w-x);
+                x += ui.text_w(name,12.0,600) + 6.0;
+            }
+            if let Some((mark, color)) = info.schedule {
+                let label = if mark == "班" { "调休上班" } else { "放假" };
+                ui.text_mid(w-ui.text_w(label,12.0,600)-2.0,9.0,label,12.0,600,color.ink(),0.0);
+            }
+            y += 18.0;
+        }
         if self.festive {
             ui.text_mid(2.0, y + 2.0, &christmas_line(ty, tm, td), 12.0, 500, XMAS_RED, w - 4.0);
             y += 18.0;
@@ -138,9 +152,10 @@ impl Content for CalFly {
         let n = days_in(self.year, self.month);
         let (py, pm) = if self.month == 1 { (self.year - 1, 12) } else { (self.year, self.month - 1) };
         let prev_n = days_in(py, pm);
-        let rh = CELL - 4.0;
+        let rh = if chinese { 42.0 } else { CELL - 4.0 };
+        let mut extra = 0;
         for cell in 0..42 {
-            let (col, row) = (cell % 7, cell / 7);
+            let col = cell % 7;
             let d = cell - first + 1;
             let (num, inside) = if d < 1 {
                 (prev_n + d, false)
@@ -149,27 +164,50 @@ impl Content for CalFly {
             } else {
                 (d, true)
             };
-            let (cx, cy) = (col as f32 * CELL + CELL / 2.0, y + row as f32 * rh + rh / 2.0);
+            let cx = col as f32 * CELL + CELL / 2.0;
+            let cy = y + if chinese { 13.0 } else { rh / 2.0 };
             let is_today = inside && (self.year, self.month, d) == (ty, tm, td);
+            let info = if inside { chinese::day(crate::i18n::lang(), self.year, self.month, d) } else { None };
+            let schedule = info.as_ref().and_then(|day| day.schedule);
+            if let Some(day) = info.as_ref().filter(|day| matches!(day.schedule, Some(("休", _)))) {
+                let height = rh + day.events.len().saturating_sub(1) as f32 * 13.0;
+                let tint = (255, 130, 117, 44);
+                ui.fill(col as f32 * CELL + 1.0, y + 1.0, CELL - 2.0, height - 2.0, 5.0, tint);
+            }
             if is_today {
-                ui.circle(cx, cy, 13.0, ACCENT4);
+                ui.circle(cx, cy, if chinese { 10.5 } else { 13.0 }, ACCENT4);
             } else if self.festive && inside && self.month == 12 && d == 25 {
-                ui.circle(cx, cy, 13.0, XMAS_RED);
+                ui.circle(cx, cy, if chinese { 10.5 } else { 13.0 }, XMAS_RED);
             }
             let s = num.to_string();
             let c = if is_today || (self.festive && inside && self.month == 12 && d == 25) {
-                white(0xFF)
+                (255, 255, 255, 255)
             } else if !inside {
                 white(0x48)
-            } else if col == 0 || col == 6 {
+            } else if schedule.is_none() && (col == 0 || col == 6) {
                 white(0x98)
             } else {
                 white(0xE6)
             };
             let sw = ui.text_w(&s, 12.5, if is_today { 600 } else { 400 });
             ui.text_mid(cx - sw / 2.0, cy, &s, 12.5, if is_today { 600 } else { 400 }, c, 0.0);
+            if let Some(info) = info {
+                if let Some((mark, color)) = schedule {
+                    ui.text_mid(cx + 7., cy - 6., mark, 9., 700, color.ink(), 10.);
+                }
+                if info.events.is_empty() {
+                    let width = ui.text_w(&info.short, 10., 400);
+                    ui.text_mid(cx-width/2., cy+18., &info.short, 10., 400, white(0xB0), CELL);
+                }
+                for (i,(name,color)) in info.events.iter().enumerate() {
+                    let width = ui.text_w(name, 10., 600);
+                    ui.text_mid(cx-width/2., cy+18.+i as f32*13., name, 10., 600, color.ink(), CELL);
+                    extra = extra.max(i);
+                }
+            }
+            if col == 6 { y += rh + extra as f32*13.; extra = 0; }
         }
-        y += 6.0 * rh + 6.0;
+        y += 6.0;
 
         ui.divider(y);
         y += 6.0;
@@ -200,7 +238,53 @@ impl Content for CalFly {
 
 #[cfg(test)]
 mod tests {
-    use super::days_to_christmas;
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    #[ignore = "renders in an isolated process with Chinese language"]
+    fn october_holiday_tiles() {
+        crate::i18n::set("zh-CN");
+        let (w, h, pixels) = crate::flyout::snapshot(&mut CalFly { year: 2026, month: 10, festive: false }, 2.0);
+        let tint = [48, 47, 69, 255]; // BGRA holiday highlight blended over the snapshot panel.
+        let mut spans = Vec::new();
+        for row in pixels.chunks_exact(w as usize * 4) {
+            let runs = row.chunks_exact(4).collect::<Vec<_>>();
+            let tiles = runs.split(|pixel| *pixel != tint).filter(|run| run.len() > 48).count();
+            if tiles > 0 && spans.last() != Some(&tiles) { spans.push(tiles); }
+        }
+        assert!(spans.contains(&3) && spans.contains(&4), "missing holiday rows: {spans:?}");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/calendar-holidays.png");
+        assert!(crate::gfx::save_png(path, w, h, &pixels));
+    }
+
+    #[test]
+    fn holiday_schedule_is_independent_of_festivals_and_terms() {
+        let get = |y,m,d| chinese::day(Lang::ZhCn, y,m,d).unwrap();
+        for (y,m,d,mark) in [(2026,10,1,"休"),(2026,10,10,"班"),(2027,1,31,"班"),(2027,2,13,"休"),(2027,2,14,"班")] {
+            assert_eq!(get(y,m,d).schedule.unwrap().0, mark);
+        }
+        assert!(get(2026,11,28).schedule.is_none());
+        assert!(get(2030,10,1).schedule.is_none());
+        assert!(get(2026,11,7).events.iter().any(|(s,_)| s=="立冬"));
+        assert!(get(2026,2,16).events.iter().any(|(s,_)| s=="除夕"));
+        let overlap=get(2020,10,1);
+        for name in ["国庆节","中秋节"] { assert!(overlap.events.iter().any(|(s,_)|s==name)); }
+    }
+
+    #[test]
+    fn chinese_lunar_label_follows_the_local_date_and_interface_language() {
+        for (y, m, d, expected) in [
+            (2026, 2, 17, "农历正月初一"),
+            (2025, 7, 25, "农历闰六月初一"),
+            (2026, 11, 28, "农历十月二十"),
+        ] {
+            assert_eq!(chinese::day(Lang::ZhCn, y, m, d).unwrap().lunar, expected);
+        }
+        for lang in [Lang::En, Lang::Id] {
+            assert!(chinese::day(lang, 2026, 11, 28).is_none());
+        }
+    }
 
     #[test]
     fn christmas_countdown() {
