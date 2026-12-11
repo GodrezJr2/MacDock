@@ -2157,12 +2157,8 @@ impl Dock {
                 );
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
-            // Tint the live glass and the wallpaper fallback alike; retain some backdrop detail.
-            let tint = if self.system_dark { Color::from_rgba8(36, 31, 28, 186) } else { Color::from_rgba8(249, 247, 245, 194) };
-            let mut paint = Paint::default();
-            paint.anti_alias = true;
-            paint.set_color(tint);
-            pm.fill_path(plate, &paint, FillRule::Winding, base, None);
+            // no solid tint over the glass: a 73% dark fill (merged with #9) turned the Liquid Glass plate near
+            // black in dark mode; the white wash above is all the plate gets, as in 0.7.0
         }
         // The running dot is light on dark glass and dark on light glass, as on macOS. Decide it per icon from
         // the glass just drawn right under the dot: one guess from the whole wallpaper strip missed a light patch
