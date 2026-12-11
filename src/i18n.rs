@@ -679,7 +679,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Dark" => "深色",
         "Tinted" => "着色",
         "Vivid" => "鲜明",
-        "Calendar" => "日历",
+        "Calendar" => "月历",
         "Countdown" => "倒计时",
         "Christmas" => "圣诞节",
         "Set a date in Edit Widgets" => "请在“编辑小组件”中设置日期",
