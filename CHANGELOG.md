@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-12
+
 ### Added
 - Settings → Animations → "Bounce icons while apps open" (`LaunchBounce` in config.json) turns off the launch
   bounce. It stays on by default (#18).
@@ -382,7 +384,8 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GodrezJr2/MacDock/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/GodrezJr2/MacDock/compare/v0.6.1...v0.6.2
