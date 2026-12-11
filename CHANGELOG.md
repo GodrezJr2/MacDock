@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-12
+
 ### Changed
 - Settings is now a sidebar with one page at a time (Dock, Appearance, Menu Bar, Desktop, Animation, General), like
   System Settings on the Mac, instead of four groups on one long page. Rows that do nothing in the current setup are
