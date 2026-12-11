@@ -642,6 +642,10 @@ impl Dock {
             self.drawn.clear();
             self.wake();
         }
+        if (&old.dock_tint, &old.dock_tint_color, old.dock_tint_strength) != (&self.cfg.dock_tint, &self.cfg.dock_tint_color, self.cfg.dock_tint_strength) {
+            self.drawn.clear();
+            self.wake();
+        }
         if old.auto_hide != self.cfg.auto_hide {
             let on = self.cfg.auto_hide;
             self.apply_auto_hide(on);
@@ -2157,8 +2161,13 @@ impl Dock {
                 );
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
-            // no solid tint over the glass: a 73% dark fill (merged with #9) turned the Liquid Glass plate near
-            // black in dark mode; the white wash above is all the plate gets, as in 0.7.0
+            // the tint the user picked (Settings → Dock → Glass tint); none by default: clear glass as in 0.7.0
+            if let Some((r, g, b, a)) = self.cfg.dock_tint_rgba(self.system_dark) {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(Color::from_rgba8(r, g, b, a));
+                pm.fill_path(plate, &paint, FillRule::Winding, base, None);
+            }
         }
         // The running dot is light on dark glass and dark on light glass, as on macOS. Decide it per icon from
         // the glass just drawn right under the dot: one guess from the whole wallpaper strip missed a light patch

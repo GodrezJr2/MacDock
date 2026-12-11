@@ -9,6 +9,11 @@ Each release on GitHub uses its section from this file as its notes.
 ## [0.7.1] - 2026-12-12
 
 ### Added
+- Settings → Dock → "Glass tint" lays a colour over the dock's glass: None (clear, the default), Auto (dark in
+  Windows dark mode, light otherwise), Dark, Light, or a colour (blue, purple, pink, orange, green), with a
+  "Tint strength" slider. In config.json: `DockTint`, `DockTintColor` (a name or any `#RRGGBB`) and
+  `DockTintStrength` (0 to 1).
+- Simplified Chinese interface (thanks to vrix, #9), and an "Interface font" picker in Settings.
 - Settings → Animations → "Bounce icons while apps open" (`LaunchBounce` in config.json) turns off the launch
   bounce. It stays on by default (#18).
 

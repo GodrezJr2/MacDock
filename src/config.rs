@@ -70,6 +70,13 @@ pub struct Config {
     pub live_glass: bool,
     /// An app's icon bounces while it starts, as on macOS (#18: some want it still).
     pub launch_bounce: bool,
+    /// A colour laid over the dock's glass: "none" (clear, the default), "auto" (dark in Windows dark mode,
+    /// light otherwise), "dark", "light" or "color" (dock_tint_color).
+    pub dock_tint: String,
+    /// For "color": blue, purple, pink, orange, green, or any "#RRGGBB".
+    pub dock_tint_color: String,
+    /// How strong the tint is, 0 to 1.
+    pub dock_tint_strength: f64,
     /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
     pub language: String,
     pub interface_font: String,
@@ -128,6 +135,68 @@ pub fn path() -> String {
 /// The dock's Apps item (macOS 26's Launchpad icon): opens the Apps window, or the full-screen Launchpad.
 pub const APPS_ITEM: &str = "macdock:apps";
 
+/// Values of DockTint, in the order Settings shows them.
+pub const TINTS: [&str; 5] = ["none", "auto", "dark", "light", "color"];
+/// Named DockTintColor values, in the order Settings shows them (macOS accent colours).
+pub const TINT_COLORS: [(&str, (u8, u8, u8)); 5] =
+    [("blue", (10, 132, 255)), ("purple", (191, 90, 242)), ("pink", (255, 55, 95)), ("orange", (255, 159, 10)), ("green", (48, 209, 88))];
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+    #[test]
+    fn tint_defaults_clear_and_parses_colours() {
+        let mut c = Config::default();
+        assert_eq!(c.dock_tint_rgba(true), None, "clear glass by default, as in 0.7.0");
+        c.dock_tint = "auto".into();
+        assert_eq!(c.dock_tint_rgba(true), Some((36, 31, 28, 89)));
+        assert_eq!(c.dock_tint_rgba(false), Some((249, 247, 245, 89)));
+        c.dock_tint = "color".into();
+        c.dock_tint_color = "#FF8000".into();
+        c.dock_tint_strength = 1.0;
+        assert_eq!(c.dock_tint_rgba(false), Some((255, 128, 0, 255)));
+        c.dock_tint_strength = 0.0;
+        assert_eq!(c.dock_tint_rgba(false), None);
+        assert_eq!(tint_rgb("Purple"), Some((191, 90, 242)));
+        assert_eq!(tint_rgb("#12345"), None);
+        assert_eq!(tint_rgb("nope"), None);
+        let v = Config::from_value(Some(serde_json::json!({"DockTint": "dark", "DockTintColor": "#00ff00", "DockTintStrength": 3.0, "AppsInDock": true}))).unwrap();
+        assert_eq!((v.dock_tint.as_str(), v.dock_tint_color.as_str(), v.dock_tint_strength), ("dark", "#00ff00", 1.0));
+        let back = Config::from_value(Some(v.to_value())).unwrap();
+        assert_eq!(back.dock_tint, "dark");
+    }
+}
+
+/// A DockTintColor as RGB: a name from TINT_COLORS or "#RRGGBB".
+pub fn tint_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    if let Some(&(_, c)) = TINT_COLORS.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)) {
+        return Some(c);
+    }
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((p(0)?, p(2)?, p(4)?))
+}
+
+impl Config {
+    /// The colour laid over the dock's glass (RGBA), or None for clear glass.
+    pub fn dock_tint_rgba(&self, system_dark: bool) -> Option<(u8, u8, u8, u8)> {
+        const DARK: (u8, u8, u8) = (36, 31, 28);
+        const LIGHT: (u8, u8, u8) = (249, 247, 245);
+        let rgb = match self.dock_tint.as_str() {
+            "auto" => if system_dark { DARK } else { LIGHT },
+            "dark" => DARK,
+            "light" => LIGHT,
+            "color" => tint_rgb(&self.dock_tint_color)?,
+            _ => return None,
+        };
+        let a = (self.dock_tint_strength.clamp(0.0, 1.0) * 255.0).round() as u8;
+        (a > 0).then_some((rgb.0, rgb.1, rgb.2, a))
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -178,6 +247,9 @@ impl Default for Config {
             reduce_motion: false,
             live_glass: true,
             launch_bounce: true,
+            dock_tint: "none".into(),
+            dock_tint_color: "blue".into(),
+            dock_tint_strength: 0.35,
             language: "auto".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
@@ -255,12 +327,23 @@ impl Config {
         f("MagnifySpeed", &mut c.magnify_speed, SPEED.0, SPEED.1);
         f("AutoHideDelay", &mut c.hide_delay_ms, HIDE_DELAY_MS.0, HIDE_DELAY_MS.1);
         f("AutoHideSpeed", &mut c.hide_speed, SPEED.0, SPEED.1);
+        f("DockTintStrength", &mut c.dock_tint_strength, 0.0, 1.0);
         if let Some(Value::String(face)) = v.remove("InterfaceFont") {
             c.interface_font = face;
         }
         if let Some(l) = v.remove("Language").and_then(|x| x.as_str().map(String::from)) {
             if crate::i18n::LANGUAGES.iter().any(|&(code, _)| code == l) {
                 c.language = l;
+            }
+        }
+        if let Some(s) = v.remove("DockTint").and_then(|x| x.as_str().map(String::from)) {
+            if TINTS.contains(&s.as_str()) {
+                c.dock_tint = s;
+            }
+        }
+        if let Some(s) = v.remove("DockTintColor").and_then(|x| x.as_str().map(String::from)) {
+            if tint_rgb(&s).is_some() {
+                c.dock_tint_color = s;
             }
         }
         if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
@@ -340,6 +423,9 @@ impl Config {
             "ReduceMotion": self.reduce_motion,
             "LiveGlass": self.live_glass,
             "LaunchBounce": self.launch_bounce,
+            "DockTint": self.dock_tint,
+            "DockTintColor": self.dock_tint_color,
+            "DockTintStrength": self.dock_tint_strength,
             "Language": self.language,
             "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,

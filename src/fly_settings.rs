@@ -46,6 +46,11 @@ pub enum Key {
     ReduceMotion,
     LiveGlass,
     LaunchBounce,
+    /// index into config::TINTS
+    DockTint,
+    /// index into config::TINT_COLORS
+    DockTintColor,
+    DockTintStrength,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
@@ -74,7 +79,9 @@ const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
 const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
-const CHOICES: [Key; 2] = [Key::LaunchpadStyle, Key::Seasonal];
+const CHOICES: [Key; 4] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor];
+const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
+const TINT_COLOR_NAMES: [&str; 5] = ["Blue", "Purple", "Pink", "Orange", "Green"];
 
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
@@ -128,6 +135,25 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             let s = SEASONS[(v.round() as usize).min(SEASONS.len() - 1)];
             let changed = c.seasonal != s;
             c.seasonal = s.into();
+            return changed;
+        }
+        Key::DockTint => {
+            let s = config::TINTS[(v.round() as usize).min(config::TINTS.len() - 1)];
+            let changed = c.dock_tint != s;
+            c.dock_tint = s.into();
+            return changed;
+        }
+        Key::DockTintColor => {
+            let s = config::TINT_COLORS[(v.round() as usize).min(config::TINT_COLORS.len() - 1)].0;
+            let changed = c.dock_tint_color != s || c.dock_tint != "color";
+            c.dock_tint_color = s.into();
+            c.dock_tint = "color".into(); // picking a colour is asking for it
+            return changed;
+        }
+        Key::DockTintStrength => {
+            let s = ((v * 20.0).round() / 20.0).clamp(0.0, 1.0);
+            let changed = c.dock_tint_strength != s;
+            c.dock_tint_strength = s;
             return changed;
         }
         Key::Snow => Some(&mut c.snow),
@@ -237,6 +263,9 @@ fn dock_rows() -> Vec<Row> {
         Row::Switch(Key::Tiles, "Icons on rounded tiles"),
         Row::Switch(Key::Badges, "Notification badges"),
         Row::Switch(Key::LiveGlass, "Show windows through the glass"),
+        Row::Choice(Key::DockTint, "Glass tint", &TINT_NAMES),
+        Row::Choice(Key::DockTintColor, "Tint colour", &TINT_COLOR_NAMES),
+        Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0),
     ]
 }
 
@@ -336,6 +365,7 @@ impl Settings {
             }
             Key::GenieMs | Key::HideDelay => crate::i18n::fmt!("{:.2} s", "{:.2} 秒", v / 1000.0),
             Key::MagnifySpeed | Key::HideSpeed => format!("{v:.2}×"),
+            Key::DockTintStrength => format!("{:.0}%", v * 100.0),
             _ => String::new(),
         }
     }
@@ -430,7 +460,11 @@ impl Settings {
                 Row::Choice(k, label, opts) => {
                     ui.text_mid(x + INSET, ry + CHOICE_H / 2.0, t(label), 13.0, 400, white(0xEB), 0.0);
                     let cur = self.value(k).round() as usize;
-                    let seg_w: Vec<f32> = opts.iter().map(|o| ui.text_w(t(o), 12.0, 500) + 22.0).collect();
+                    // segments shrink their padding to leave room for the label (five options: Glass tint)
+                    let text_w: Vec<f32> = opts.iter().map(|o| ui.text_w(t(o), 12.0, 500)).collect();
+                    let room = w - 2.0 * INSET - ui.text_w(t(label), 13.0, 400) - 16.0;
+                    let pad = ((room - text_w.iter().sum::<f32>()) / opts.len() as f32).clamp(10.0, 22.0);
+                    let seg_w: Vec<f32> = text_w.iter().map(|tw| tw + pad).collect();
                     let total: f32 = seg_w.iter().sum();
                     let (sx, sy, sh) = (x + w - INSET - total, ry + (CHOICE_H - 26.0) / 2.0, 26.0);
                     ui.fill(sx, sy, total, sh, 7.0, white(0x1A));
@@ -444,7 +478,7 @@ impl Settings {
                         } else if hov {
                             ui.fill(cx + 2.0, sy + 2.0, sw - 4.0, sh - 4.0, 5.5, white(0x24));
                         }
-                        ui.text_mid(cx + 11.0, sy + sh / 2.0, t(o), 12.0, 500, white(if j == cur { 0xFF } else { 0xB3 }), 0.0);
+                        ui.text_mid(cx + pad / 2.0, sy + sh / 2.0, t(o), 12.0, 500, white(if j == cur { 0xFF } else { 0xB3 }), 0.0);
                         cx += sw;
                     }
                     ry += CHOICE_H;
@@ -478,6 +512,10 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Language => LANGUAGES.iter().position(|&(code, _)| code == c.language).unwrap_or(0) as f64,
         Key::LaunchpadStyle => STYLES.iter().position(|l| *l == c.launchpad_style).unwrap_or(0) as f64,
         Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
+        Key::DockTint => config::TINTS.iter().position(|l| *l == c.dock_tint).unwrap_or(0) as f64,
+        // a #RRGGBB from config.json highlights none of the named ones
+        Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(99.0, |i| i as f64),
+        Key::DockTintStrength => c.dock_tint_strength,
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -509,11 +547,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 33] = [
+const ALL: [Key; 36] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength,
 ];
 
 fn id_of(k: Key) -> u32 {
