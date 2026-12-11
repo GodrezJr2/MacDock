@@ -81,7 +81,11 @@ const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
 const CHOICES: [Key; 4] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
-const TINT_COLOR_NAMES: [&str; 5] = ["Blue", "Purple", "Pink", "Orange", "Green"];
+const TINT_COLOR_NAMES: [&str; 6] = ["Blue", "Purple", "Pink", "Orange", "Green", "Custom…"];
+/// Tint colour option that opens the Windows colour picker (any colour)
+const TINT_CUSTOM: usize = 5;
+/// A picked colour travels as a value: CUSTOM_RGB + 0xRRGGBB
+const CUSTOM_RGB: f64 = 1000.0;
 
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
@@ -144,9 +148,15 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             return changed;
         }
         Key::DockTintColor => {
-            let s = config::TINT_COLORS[(v.round() as usize).min(config::TINT_COLORS.len() - 1)].0;
+            let s = if v >= CUSTOM_RGB {
+                format!("#{:06X}", (v - CUSTOM_RGB).round() as u32 & 0xFF_FFFF)
+            } else if (v.round() as usize) < config::TINT_COLORS.len() {
+                config::TINT_COLORS[v.round() as usize].0.to_string()
+            } else {
+                return false; // "Custom…" itself: the picker sends the colour
+            };
             let changed = c.dock_tint_color != s || c.dock_tint != "color";
-            c.dock_tint_color = s.into();
+            c.dock_tint_color = s;
             c.dock_tint = "color".into(); // picking a colour is asking for it
             return changed;
         }
@@ -227,6 +237,8 @@ enum Row {
     Choice(Key, &'static str, &'static [&'static str]),
     /// grey explanation under the rows above
     Note(&'static str),
+    /// colour dots for a choice, the last one opening the colour picker
+    Swatches(Key, &'static str),
 }
 
 const ID_RESTART: u32 = 100;
@@ -251,51 +263,85 @@ const INSET: f32 = 12.0;
 /// the title row, which drags the window
 const TITLE_H: f32 = 22.0;
 
-fn dock_rows() -> Vec<Row> {
-    vec![
-        Row::Slider(Key::IconSize, "Size", 32.0, 96.0),
-        Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
-        Row::Switch(Key::AutoHide, "Automatically hide the dock"),
-        Row::Switch(Key::Recents, "Show recent apps"),
-        Row::Switch(Key::WindowFan, "Fan out windows on hover"),
-        Row::Switch(Key::Downloads, "Show Downloads stack"),
-        Row::Switch(Key::Batteries, "Wireless device batteries"),
-        Row::Switch(Key::Tiles, "Icons on rounded tiles"),
-        Row::Switch(Key::Badges, "Notification badges"),
-        Row::Switch(Key::LiveGlass, "Show windows through the glass"),
-        Row::Choice(Key::DockTint, "Glass tint", &TINT_NAMES),
-        Row::Choice(Key::DockTintColor, "Tint colour", &TINT_COLOR_NAMES),
-        Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0),
-    ]
-}
+/// The sidebar's pages: title, icon (Segoe Fluent glyph) and its tile colour.
+const PANES: [(&str, char, (u8, u8, u8)); 6] = [
+    ("Dock", '\u{E75B}', (10, 132, 255)),
+    ("Appearance", '\u{E790}', (191, 90, 242)),
+    ("Menu Bar", '\u{E700}', (90, 96, 110)),
+    ("Desktop", '\u{E7F4}', (48, 176, 199)),
+    ("Animation", '\u{E945}', (255, 149, 0)),
+    ("General", '\u{E713}', (142, 142, 147)),
+];
+const ID_PANE: u32 = 120; // 120 + page
+const SIDE_W: f32 = 168.0;
+/// every page gets the same height, so the window doesn't jump when switching
+const PANE_H: f32 = 520.0;
 
-fn desktop_rows() -> Vec<Row> {
-    vec![
-        Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar"),
-        Row::Switch(Key::MenuBar, "Menu bar"),
-        Row::Switch(Key::BatteryPct, "Battery percentage"),
-        Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"),
-        Row::Switch(Key::AiUsage, "AI usage in the menu bar"),
-        Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login"),
-        Row::Switch(Key::Widgets, "Desktop widgets"),
-        Row::Switch(Key::Switcher, "Mac-style Alt+Tab"),
-        Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only"),
-        Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"),
-        Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors"),
-    ]
-}
-
-fn anim_rows() -> Vec<Row> {
-    vec![
-        Row::Switch(Key::Genie, "Genie effect when minimizing"),
-        Row::Slider(Key::GenieMs, "Minimize duration", config::GENIE_MS.0, 1200.0),
-        Row::Slider(Key::MagnifySpeed, "Magnification speed", config::SPEED.0, 3.0),
-        Row::Slider(Key::HideSpeed, "Dock show / hide speed", config::SPEED.0, 3.0),
-        Row::Slider(Key::HideDelay, "Hide delay", 0.0, 1500.0),
-        Row::Switch(Key::LaunchBounce, "Bounce icons while apps open"),
-        Row::Switch(Key::ReduceMotion, "Reduce motion"),
-        Row::Note("Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation."),
-    ]
+/// A page's groups: (title, rows); rows that do nothing in the current setup are left out.
+fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
+    let mut v: Vec<(&'static str, Vec<Row>)> = Vec::new();
+    match p {
+        0 => {
+            v.push(("", vec![Row::Slider(Key::IconSize, "Size", 32.0, 96.0), Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0)]));
+            v.push(("", vec![
+                Row::Switch(Key::AutoHide, "Automatically hide the dock"),
+                Row::Switch(Key::Recents, "Show recent apps"),
+                Row::Switch(Key::WindowFan, "Fan out windows on hover"),
+                Row::Switch(Key::Downloads, "Show Downloads stack"),
+                Row::Switch(Key::Batteries, "Wireless device batteries"),
+                Row::Switch(Key::Badges, "Notification badges"),
+            ]));
+        }
+        1 => {
+            let mut glass = vec![
+                Row::Switch(Key::LiveGlass, "Show windows through the glass"),
+                Row::Switch(Key::Tiles, "Icons on rounded tiles"),
+                Row::Choice(Key::DockTint, "Glass tint", &TINT_NAMES),
+            ];
+            if c.dock_tint == "color" { glass.push(Row::Swatches(Key::DockTintColor, "Tint colour")); }
+            if c.dock_tint != "none" { glass.push(Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0)); }
+            v.push(("Glass", glass));
+            v.push(("", vec![Row::Dropdown(Key::InterfaceFont), Row::Choice(Key::LaunchpadStyle, "All apps", &STYLE_NAMES)]));
+            let mut xmas = vec![Row::Choice(Key::Seasonal, "Christmas theme", &SEASON_NAMES)];
+            if c.seasonal != "off" { xmas.push(Row::Switch(Key::Snow, "Snow in the menu bar")); }
+            v.push(("Christmas", xmas));
+        }
+        2 => {
+            let mut bar = vec![Row::Switch(Key::MenuBar, "Menu bar")];
+            if c.menu_bar {
+                bar.push(Row::Switch(Key::BatteryPct, "Battery percentage"));
+                bar.push(Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"));
+                bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
+                if c.ai_usage { bar.push(Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login")); }
+            }
+            v.push(("", bar));
+            v.push(("", vec![Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar")]));
+        }
+        3 => {
+            v.push(("", vec![Row::Switch(Key::Widgets, "Desktop widgets")]));
+            let mut tab = vec![Row::Switch(Key::Switcher, "Mac-style Alt+Tab")];
+            if c.app_switcher { tab.push(Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only")); }
+            v.push(("", tab));
+            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors")]));
+        }
+        4 => {
+            let mut a = vec![Row::Switch(Key::Genie, "Genie effect when minimizing")];
+            if c.genie { a.push(Row::Slider(Key::GenieMs, "Minimize duration", config::GENIE_MS.0, 1200.0)); }
+            v.push(("", a));
+            v.push(("", vec![
+                Row::Slider(Key::MagnifySpeed, "Magnification speed", config::SPEED.0, 3.0),
+                Row::Slider(Key::HideSpeed, "Dock show / hide speed", config::SPEED.0, 3.0),
+                Row::Slider(Key::HideDelay, "Hide delay", 0.0, 1500.0),
+            ]));
+            v.push(("", vec![
+                Row::Switch(Key::LaunchBounce, "Bounce icons while apps open"),
+                Row::Switch(Key::ReduceMotion, "Reduce motion"),
+                Row::Note("Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation."),
+            ]));
+        }
+        _ => v.push(("", vec![Row::Dropdown(Key::Language)])),
+    }
+    v
 }
 
 // Dimensions and coordinates are in screen pixels, including on monitors above the primary.
@@ -316,27 +362,19 @@ fn font_name(index: usize) -> &'static str {
     if index == 0 { t("Auto") } else { &crate::gfx::interface_fonts()[index] }
 }
 
-fn general_rows() -> Vec<Row> {
-    vec![
-        Row::Dropdown(Key::Language),
-        Row::Dropdown(Key::InterfaceFont),
-        Row::Choice(Key::LaunchpadStyle, "All apps", &STYLE_NAMES),
-        Row::Choice(Key::Seasonal, "Christmas theme", &SEASON_NAMES),
-        Row::Switch(Key::Snow, "Snow in the menu bar"),
-    ]
-}
-
 pub struct Settings {
     cfg: Config,
     /// the restart-only settings as this process started with them
     started: [bool; 4],
     /// "Reset to Defaults" was clicked once: the next click on it resets
     confirm_reset: bool,
+    /// the sidebar page shown
+    pane: usize,
 }
 
 impl Settings {
     pub fn new(cfg: &Config) -> Settings {
-        Settings { cfg: cfg.clone(), started: restart_state(cfg), confirm_reset: false }
+        Settings { cfg: cfg.clone(), started: restart_state(cfg), confirm_reset: false, pane: 0 }
     }
 
     /// The restart-only settings this process is actually running with.
@@ -372,7 +410,10 @@ impl Settings {
 
     /// A slider's min and max as drawn; None for switches and choices.
     fn range(k: Key) -> Option<(f64, f64)> {
-        dock_rows().into_iter().chain(anim_rows()).find_map(|r| match r {
+        let mut every = Config::default();
+        (every.dock_tint, every.seasonal) = ("color".into(), "on".into());
+        (every.menu_bar, every.ai_usage, every.app_switcher, every.genie) = (true, true, true, true);
+        (0..PANES.len()).flat_map(|p| pane_groups(p, &every)).flat_map(|(_, rows)| rows).find_map(|r| match r {
             Row::Slider(key, _, lo, hi) if key == k => Some((lo, hi)),
             _ => None,
         })
@@ -403,14 +444,16 @@ impl Settings {
     }
 
     fn group(&mut self, ui: &mut Ui, x: f32, y: f32, w: f32, title: &str, rows: &[Row]) -> f32 {
-        ui.text(x + 4.0, y, t(title), 12.0, 600, white(0x99), 0.0);
-        let top = y + 22.0;
+        let top = if title.is_empty() { y } else {
+            ui.text(x + 4.0, y, t(title), 12.0, 600, white(0x99), 0.0);
+            y + 22.0
+        };
         let h: f32 = rows
             .iter()
             .map(|r| match r {
                 Row::Switch(..) => SWITCH_H,
                 Row::Slider(..) => SLIDER_H,
-                Row::Dropdown(_) | Row::Choice(..) => CHOICE_H,
+                Row::Dropdown(_) | Row::Choice(..) | Row::Swatches(..) => CHOICE_H,
                 Row::Note(s) => note_h(ui, t(s), w),
             })
             .sum();
@@ -483,6 +526,37 @@ impl Settings {
                     }
                     ry += CHOICE_H;
                 }
+                Row::Swatches(k, label) => {
+                    let cy = ry + CHOICE_H / 2.0;
+                    ui.text_mid(x + INSET, cy, t(label), 13.0, 400, white(0xEB), 0.0);
+                    let row = CHOICES.iter().position(|&key| key == k).unwrap() as u32;
+                    let cur = self.value(k).round() as usize;
+                    let custom = config::tint_rgb(&self.cfg.dock_tint_color).filter(|_| cur == TINT_CUSTOM);
+                    const R: f32 = 9.0;
+                    const STEP: f32 = 28.0;
+                    let n = TINT_COLOR_NAMES.len();
+                    let x0 = x + w - INSET - R - (n - 1) as f32 * STEP;
+                    for j in 0..n {
+                        let cx = x0 + j as f32 * STEP;
+                        let hov = ui.hit(ID_CHOICE + 10 * row + j as u32, cx - R - 3.0, cy - R - 3.0, 2.0 * R + 6.0, 2.0 * R + 6.0);
+                        if hov || j == cur { ui.circle(cx, cy, R + 3.0, white(if j == cur { 0xD0 } else { 0x40 })); }
+                        if j < config::TINT_COLORS.len() {
+                            let (r, g, b) = config::TINT_COLORS[j].1;
+                            ui.circle(cx, cy, R, (r, g, b, 255));
+                        } else if let Some((r, g, b)) = custom {
+                            ui.circle(cx, cy, R, (r, g, b, 255));
+                        } else {
+                            // the picker: a ring of the named colours around a plus
+                            for (q, (_, (r, g, b))) in config::TINT_COLORS.iter().enumerate() {
+                                let a = q as f32 / config::TINT_COLORS.len() as f32 * std::f32::consts::TAU;
+                                ui.circle(cx + 4.5 * a.cos(), cy + 4.5 * a.sin(), 4.6, (*r, *g, *b, 255));
+                            }
+                            ui.glyph(cx, cy, '\u{E710}', 8.0, white(0xFF));
+                        }
+                        if j == cur { ui.circle(cx, cy, 3.0, white(0xFF)); }
+                    }
+                    ry += CHOICE_H;
+                }
                 Row::Note(s) => {
                     let s = t(s);
                     let nh = note_h(ui, s, w);
@@ -514,7 +588,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
         Key::DockTint => config::TINTS.iter().position(|l| *l == c.dock_tint).unwrap_or(0) as f64,
         // a #RRGGBB from config.json highlights none of the named ones
-        Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(99.0, |i| i as f64),
+        Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
         Key::DockTintStrength => c.dock_tint_strength,
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
@@ -645,42 +719,68 @@ impl Content for Settings {
 
     fn draw(&mut self, ui: &mut Ui) -> f32 {
         let cw = ui.w;
-        let col = (cw - COL_GAP) / 2.0;
         traffic_lights(ui, TITLE_H / 2.0);
-        let title = t("MacDock Settings");
-        let tw = ui.text_w(title, 13.0, 600);
-        ui.text_mid((cw - tw) / 2.0, TITLE_H / 2.0, title, 13.0, 600, white(0xD9), 0.0);
         let ver = format!("v{}", crate::update::CURRENT);
         let vw = ui.text_w(&ver, 11.5, 400);
         ui.text_mid(cw - vw, TITLE_H / 2.0, &ver, 11.5, 400, white(0x66), 0.0);
-        let top = TITLE_H + 16.0;
+        let top = TITLE_H + 14.0;
 
-        // left: dock, then menu bar & desktop
-        let mut ly = self.group(ui, 0.0, top, col, "Dock", &dock_rows());
-        ly = self.group(ui, 0.0, ly + 18.0, col, "Menu Bar & Desktop", &desktop_rows());
-
-        // right: animation, general, then actions
-        let x = col + COL_GAP;
-        let mut ry = self.group(ui, x, top, col, "Animation", &anim_rows());
-        ry = self.group(ui, x, ry + 18.0, col, "General", &general_rows());
-        ry += 16.0;
-        let due = self.restart_due();
-        let msg = t(if due { "Restart MacDock to apply the menu bar, widgets and Alt+Tab changes." } else { "Changes apply right away and are saved to config.json." });
-        ry += ui.text_wrap(x + 4.0, ry, msg, 11.5, 400, if due { white(0xD9) } else { white(0x80) }, col - 8.0) + 10.0;
-        let bw = (col - 10.0) / 2.0;
-        button(ui, ID_RESTART, x, ry, bw, t("Restart MacDock"), due);
-        if self.confirm_reset {
-            button_red(ui, ID_RESET_ALL, x + bw + 10.0, ry, bw, t("Click again to reset"));
-        } else {
-            button(ui, ID_RESET_ALL, x + bw + 10.0, ry, bw, t("Reset to Defaults"), false);
+        // sidebar: one page at a time, like System Settings
+        let mut sy = top;
+        for (i, &(name, icon, (r, g, b))) in PANES.iter().enumerate() {
+            let hov = ui.hit(ID_PANE + i as u32, 0.0, sy, SIDE_W, 30.0);
+            if i == self.pane {
+                ui.fill(0.0, sy, SIDE_W, 30.0, 7.0, (ACCENT.0, ACCENT.1, ACCENT.2, 255));
+            } else if hov {
+                ui.fill(0.0, sy, SIDE_W, 30.0, 7.0, white(0x14));
+            }
+            ui.fill(8.0, sy + 5.0, 20.0, 20.0, 5.5, (r, g, b, 255));
+            ui.glyph(18.0, sy + 15.0, icon, 11.0, white(0xFF));
+            ui.text_mid(38.0, sy + 15.0, t(name), 13.0, if i == self.pane { 600 } else { 400 }, white(if i == self.pane { 0xFF } else { 0xE0 }), SIDE_W - 44.0);
+            sy += 32.0;
         }
-        ry += 40.0;
-        button(ui, ID_RESET, x, ry, bw, t("Reset Animations"), false);
-        button(ui, ID_CONFIG, x + bw + 10.0, ry, bw, t("Open config.json"), false);
-        ry += 40.0;
-        button(ui, ID_WIDGETS, x, ry, col, t("Edit Widgets…"), false);
-        ry += 30.0;
-        ly.max(ry)
+        let due = self.restart_due();
+        let bottom = top + PANE_H;
+        if due {
+            let msg = t("Restart MacDock to apply the menu bar, widgets and Alt+Tab changes.");
+            let mh = ui.wrapped_lines(msg, 11.5, 400, SIDE_W - 8.0).len() as f32 * ui.line_h(11.5, 400);
+            ui.text_wrap(4.0, bottom - 40.0 - mh - 8.0, msg, 11.5, 400, white(0xD9), SIDE_W - 8.0);
+            button(ui, ID_RESTART, 0.0, bottom - 30.0, SIDE_W, t("Restart MacDock"), true);
+        }
+
+        // the page
+        let x = SIDE_W + COL_GAP;
+        let pw = cw - x;
+        ui.text(x + 4.0, top - 4.0, t(PANES[self.pane].0), 20.0, 700, white(0xF2), 0.0);
+        let mut y = top + 34.0;
+        for (title, rows) in pane_groups(self.pane, &self.cfg.clone()) {
+            y = self.group(ui, x, y, pw, title, &rows) + 16.0;
+        }
+        let bw = (pw - 10.0) / 2.0;
+        match self.pane {
+            3 => {
+                button(ui, ID_WIDGETS, x, y, pw, t("Edit Widgets…"), false);
+                y += 40.0;
+            }
+            4 => {
+                button(ui, ID_RESET, x, y, bw, t("Reset Animations"), false);
+                y += 40.0;
+            }
+            5 => {
+                y += ui.text_wrap(x + 4.0, y, t("Changes apply right away and are saved to config.json."), 11.5, 400, white(0x80), pw - 8.0) + 10.0;
+                button(ui, ID_RESTART, x, y, bw, t("Restart MacDock"), due);
+                button(ui, ID_CONFIG, x + bw + 10.0, y, bw, t("Open config.json"), false);
+                y += 40.0;
+                if self.confirm_reset {
+                    button_red(ui, ID_RESET_ALL, x, y, bw, t("Click again to reset"));
+                } else {
+                    button(ui, ID_RESET_ALL, x, y, bw, t("Reset to Defaults"), false);
+                }
+                y += 40.0;
+            }
+            _ => {}
+        }
+        y.max(bottom)
     }
 
     fn press(&mut self, id: u32, fx: f32) {
@@ -699,6 +799,12 @@ impl Content for Settings {
         let (key, options): (Key, Vec<&str>) = match id {
             ID_LANGUAGE => (Key::Language, LANGUAGES.iter().map(|&(_, name)| t(name)).collect()),
             ID_FONT => (Key::InterfaceFont, (0..crate::gfx::interface_fonts().len()).map(font_name).collect()),
+            _ if id == ID_CHOICE + 10 * CHOICES.iter().position(|&k| k == Key::DockTintColor).unwrap() as u32 + TINT_CUSTOM as u32 => {
+                if let Some(rgb) = pick_colour(owner, config::tint_rgb(&self.cfg.dock_tint_color).unwrap_or((10, 132, 255))) {
+                    self.set(Key::DockTintColor, CUSTOM_RGB + ((rgb.0 as u32) << 16 | (rgb.1 as u32) << 8 | rgb.2 as u32) as f64, true);
+                }
+                return Cmd::None;
+            }
             _ => return self.click(id, fx),
         };
         let selected = self.value(key) as usize;
@@ -757,6 +863,7 @@ impl Content for Settings {
             ID_MIN => return Cmd::Minimize,
             ID_ZOOM => return Cmd::Zoom,
             ID_RESTART => push(Ev::Settings(Change::Restart)),
+            _ if (ID_PANE..ID_PANE + PANES.len() as u32).contains(&id) => self.pane = (id - ID_PANE) as usize,
             ID_CONFIG => push(Ev::Settings(Change::OpenConfig)),
             ID_WIDGETS => push(Ev::Settings(Change::EditWidgets(usize::MAX))),
             ID_RESET => {
@@ -778,9 +885,46 @@ impl Content for Settings {
     }
 }
 
+/// The Windows colour picker, opened on `start`; the picked colour, or None when cancelled.
+fn pick_colour(owner: HWND, start: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CHOOSECOLORW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT};
+    thread_local! {
+        // the picker's 16 custom colour slots, kept while MacDock runs
+        static SLOTS: std::cell::RefCell<[COLORREF; 16]> = const { std::cell::RefCell::new([COLORREF(0xFFFFFF); 16]) };
+    }
+    let bgr = |(r, g, b): (u8, u8, u8)| COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16);
+    SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        let mut cc = CHOOSECOLORW {
+            lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: owner,
+            rgbResult: bgr(start),
+            lpCustColors: slots.as_mut_ptr(),
+            Flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR,
+            ..Default::default()
+        };
+        unsafe { ChooseColorW(&mut cc) }.as_bool().then(|| {
+            let c = cc.rgbResult.0;
+            ((c & 0xFF) as u8, (c >> 8 & 0xFF) as u8, (c >> 16 & 0xFF) as u8)
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tint_colour_from_the_picker() {
+        let mut c = Config::default();
+        assert!(apply(&mut c, Key::DockTintColor, CUSTOM_RGB + 0x12AB34 as f64));
+        assert_eq!((c.dock_tint.as_str(), c.dock_tint_color.as_str()), ("color", "#12AB34"));
+        assert_eq!(value_of(&c, Key::DockTintColor), TINT_CUSTOM as f64);
+        assert!(!apply(&mut c, Key::DockTintColor, TINT_CUSTOM as f64), "Custom… alone changes nothing");
+        assert!(apply(&mut c, Key::DockTintColor, 1.0));
+        assert_eq!(c.dock_tint_color, "purple");
+    }
 
     #[test]
     fn switches_toggle_and_sliders_clamp() {

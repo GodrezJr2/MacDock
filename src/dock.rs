@@ -2165,7 +2165,7 @@ impl Dock {
             if let Some((r, g, b, a)) = self.cfg.dock_tint_rgba(self.system_dark) {
                 let mut paint = Paint::default();
                 paint.anti_alias = true;
-                paint.set_color(Color::from_rgba8(r, g, b, a));
+                paint.set_color(Color::from_rgba8(b, g, r, a)); // the surface is BGRA
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
         }

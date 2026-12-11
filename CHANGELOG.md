@@ -6,6 +6,15 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Changed
+- Settings is now a sidebar with one page at a time (Dock, Appearance, Menu Bar, Desktop, Animation, General), like
+  System Settings on the Mac, instead of four groups on one long page. Rows that do nothing in the current setup are
+  hidden: tint colour and strength while the tint is off, the menu bar's options while the menu bar is off, and so on.
+- Tint colour is a row of colour dots, and the last one opens the Windows colour picker, so the tint can be any colour.
+
+### Fixed
+- A colour tint showed red and blue swapped on the dock (blue looked orange).
+
 ## [0.7.1] - 2026-12-12
 
 ### Added
