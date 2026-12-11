@@ -257,6 +257,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Dock show / hide speed" => "Kecepatan muncul dock",
         "Hide delay" => "Jeda sembunyi",
         "Reduce motion" => "Kurangi gerakan",
+        "Bounce icons while apps open" => "Ikon memantul saat app dibuka",
         "Show windows through the glass" => "Tampilkan jendela di balik kaca",
         "Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation." => "Kurangi gerakan membuat dock langsung berubah tanpa animasi. Matikan efek Genie untuk memakai animasi minimize bawaan Windows.",
         "Language" => "Bahasa",
@@ -411,6 +412,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Dock show / hide speed" => "程序坞显示与隐藏速度",
         "Hide delay" => "隐藏延迟",
         "Reduce motion" => "减弱动态效果",
+        "Bounce icons while apps open" => "打开应用时图标跳动",
         "Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation." => "开启后，程序坞会直接切换状态。关闭神奇效果可使用 Windows 的最小化动画。",
         "Language" => "语言",
         "Auto" => "自动",
@@ -760,5 +762,55 @@ mod tests {
         set("en");
         assert_eq!(t("Copy"), "Copy");
         assert_eq!(fill("Quit {}", "Chrome"), "Quit Chrome");
+    }
+}
+
+/// The time as Windows is set to show it (Region > short time): 12- or 24-hour, a leading zero or not, and the
+/// AM/PM marker before or after (#21: the clock was always 24-hour). Read each time, so a change applies at once.
+pub fn hm(hour: u16, minute: u16) -> String {
+    fn locale(kind: u32) -> String {
+        let mut buf = [0u16; 80];
+        let n = unsafe { windows::Win32::Globalization::GetLocaleInfoEx(windows::core::PCWSTR::null(), kind, Some(&mut buf)) };
+        String::from_utf16_lossy(&buf[..(n.max(1) as usize - 1).min(buf.len())])
+    }
+    const LOCALE_SSHORTTIME: u32 = 0x79;
+    const LOCALE_S1159: u32 = 0x28;
+    const LOCALE_S2359: u32 = 0x29;
+    format_hm(&locale(LOCALE_SSHORTTIME), hour, minute, || locale(if hour < 12 { LOCALE_S1159 } else { LOCALE_S2359 }))
+}
+
+/// `hm` for a given short-time pattern ("h:mm tt", "HH:mm", "tt h:mm"...); `mark` gives the AM/PM text.
+fn format_hm(pattern: &str, hour: u16, minute: u16, mark: impl FnOnce() -> String) -> String {
+    let twelve = pattern.contains('h') && !pattern.contains('H');
+    let pad = pattern.contains(if twelve { "hh" } else { "HH" }) || pattern.is_empty();
+    let h = if twelve { (hour + 11) % 12 + 1 } else { hour };
+    let t = if pad { format!("{h:02}:{minute:02}") } else { format!("{h}:{minute:02}") };
+    if !twelve {
+        return t;
+    }
+    let mark = mark();
+    let mark = mark.trim();
+    if mark.is_empty() {
+        t
+    } else if pattern.find('t').is_some_and(|i| pattern.find('h').is_some_and(|j| i < j)) {
+        format!("{mark}{t}") // zh-CN and others put it first, with no space ("下午3:05")
+    } else {
+        format!("{t} {mark}")
+    }
+}
+
+#[cfg(test)]
+mod hm_tests {
+    use super::format_hm;
+    #[test]
+    fn follows_the_windows_time_pattern() {
+        assert_eq!(format_hm("HH:mm", 9, 5, || "AM".into()), "09:05");
+        assert_eq!(format_hm("H:mm", 9, 5, || "AM".into()), "9:05");
+        assert_eq!(format_hm("h:mm tt", 0, 7, || "AM".into()), "12:07 AM");
+        assert_eq!(format_hm("h:mm tt", 23, 42, || "PM".into()), "11:42 PM");
+        assert_eq!(format_hm("hh:mm tt", 13, 0, || "PM".into()), "01:00 PM");
+        assert_eq!(format_hm("tt h:mm", 15, 5, || "下午".into()), "下午3:05");
+        assert_eq!(format_hm("h:mm", 12, 30, || String::new()), "12:30");
+        assert_eq!(format_hm("", 8, 1, || "AM".into()), "08:01");
     }
 }

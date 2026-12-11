@@ -247,11 +247,11 @@ fn clock_text() -> String {
     let t = unsafe { GetLocalTime() };
     if crate::i18n::lang() == crate::i18n::Lang::ZhCn {
         let day = ["日", "一", "二", "三", "四", "五", "六"][t.wDayOfWeek as usize % 7];
-        return format!("{}月{}日 周{day}   {:02}:{:02}", t.wMonth, t.wDay, t.wHour, t.wMinute);
+        return format!("{}月{}日 周{day}   {}", t.wMonth, t.wDay, crate::i18n::hm(t.wHour, t.wMinute));
     }
     format!(
-        "{} {} {}   {:02}:{:02}",
-        DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12], t.wHour, t.wMinute
+        "{} {} {}   {}",
+        DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12], crate::i18n::hm(t.wHour, t.wMinute)
     )
 }
 
@@ -285,10 +285,54 @@ fn inform(owner: HWND, msg: &str) {
 
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
-fn at_login() -> bool {
+/// Where Task Manager's Startup apps page (and Settings > Apps > Startup) records an entry it turned off.
+const STARTUP_APPROVED: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+
+/// The command line in the Run key, if there is one.
+fn run_value() -> Option<String> {
     unsafe {
-        let mut len = 0u32;
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("MacDock"), RRF_RT_REG_SZ, None, None, Some(&mut len)).is_ok()
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("MacDock"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).ok().ok()?;
+        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    }
+}
+
+/// Turned off in Task Manager's Startup apps: the Run value is still there, but Windows skips it (#25: the menu
+/// said "Open MacDock at Login" was on while nothing started). The first byte is odd when it is off.
+fn startup_disabled() -> bool {
+    unsafe {
+        let mut buf = [0u8; 16];
+        let mut len = buf.len() as u32;
+        RegGetValueW(HKEY_CURRENT_USER, STARTUP_APPROVED, w!("MacDock"), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).is_ok()
+            && len > 0
+            && buf[0] & 1 == 1
+    }
+}
+
+fn at_login() -> bool {
+    run_value().is_some() && !startup_disabled()
+}
+
+fn set_run_value(k: HKEY) {
+    if let Ok(exe) = std::env::current_exe() {
+        let v = shell::wide(&format!("\"{}\"", exe.display()));
+        unsafe {
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            let _ = RegSetValueExW(k, w!("MacDock"), 0, REG_SZ, Some(bytes));
+        }
+    }
+}
+
+/// Clear Task Manager's "off" mark, so the Run value counts again.
+fn clear_startup_disabled() {
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, STARTUP_APPROVED, 0, KEY_SET_VALUE, &mut k).is_ok() {
+            let _ = RegDeleteValueW(k, w!("MacDock"));
+            let _ = RegCloseKey(k);
+        }
     }
 }
 
@@ -300,12 +344,28 @@ fn toggle_login() {
         }
         if at_login() {
             let _ = RegDeleteValueW(k, w!("MacDock"));
-        } else if let Ok(exe) = std::env::current_exe() {
-            let v = shell::wide(&format!("\"{}\"", exe.display()));
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-            let _ = RegSetValueExW(k, w!("MacDock"), 0, REG_SZ, Some(bytes));
+        } else {
+            set_run_value(k);
+            clear_startup_disabled();
         }
         let _ = RegCloseKey(k);
+    }
+}
+
+/// At start: when "Open MacDock at Login" is on but its Run value points at an exe that is no longer there
+/// (macdock.exe moved, or unzipped again somewhere else), point it at this one, so the next login starts it (#25).
+pub fn heal_login() {
+    let Some(cmd) = run_value() else { return };
+    let path = cmd.trim().trim_matches('"');
+    if path.is_empty() || std::path::Path::new(path).is_file() {
+        return;
+    }
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut k).is_ok() {
+            set_run_value(k);
+            let _ = RegCloseKey(k);
+        }
     }
 }
 

@@ -797,6 +797,7 @@ fn main() {
     if _single.is_none() {
         return;
     }
+    menubar::heal_login();
     let cfg = Config::load();
     i18n::set(&cfg.language);
     gfx::set_interface_font(&cfg.interface_font);

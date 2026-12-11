@@ -45,6 +45,7 @@ pub enum Key {
     HideSpeed,
     ReduceMotion,
     LiveGlass,
+    LaunchBounce,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
@@ -151,6 +152,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::Genie => Some(&mut c.genie),
         Key::ReduceMotion => Some(&mut c.reduce_motion),
         Key::LiveGlass => Some(&mut c.live_glass),
+        Key::LaunchBounce => Some(&mut c.launch_bounce),
     };
     match flag {
         Some(f) => {
@@ -169,6 +171,7 @@ pub fn reset_animations(c: &mut Config) {
     c.hide_delay_ms = d.hide_delay_ms;
     c.hide_speed = d.hide_speed;
     c.reduce_motion = d.reduce_motion;
+    c.launch_bounce = d.launch_bounce;
 }
 
 /// The settings in this window whose value differs from the default, with the default value.
@@ -260,6 +263,7 @@ fn anim_rows() -> Vec<Row> {
         Row::Slider(Key::MagnifySpeed, "Magnification speed", config::SPEED.0, 3.0),
         Row::Slider(Key::HideSpeed, "Dock show / hide speed", config::SPEED.0, 3.0),
         Row::Slider(Key::HideDelay, "Hide delay", 0.0, 1500.0),
+        Row::Switch(Key::LaunchBounce, "Bounce icons while apps open"),
         Row::Switch(Key::ReduceMotion, "Reduce motion"),
         Row::Note("Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation."),
     ]
@@ -496,6 +500,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Genie => b(c.genie),
         Key::ReduceMotion => b(c.reduce_motion),
         Key::LiveGlass => b(c.live_glass),
+        Key::LaunchBounce => b(c.launch_bounce),
     }
 }
 
@@ -504,11 +509,11 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 32] = [
+const ALL: [Key; 33] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
-    Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass,
+    Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
 ];
 
 fn id_of(k: Key) -> u32 {

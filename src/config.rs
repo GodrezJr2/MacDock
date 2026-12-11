@@ -68,6 +68,8 @@ pub struct Config {
     /// The dock's glass shows the app windows behind it, captured live (backdrop.rs). Off: the wallpaper only,
     /// for GPUs or drivers that struggle with window capture.
     pub live_glass: bool,
+    /// An app's icon bounces while it starts, as on macOS (#18: some want it still).
+    pub launch_bounce: bool,
     /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
     pub language: String,
     pub interface_font: String,
@@ -175,6 +177,7 @@ impl Default for Config {
             hide_speed: 1.0,
             reduce_motion: false,
             live_glass: true,
+            launch_bounce: true,
             language: "auto".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
@@ -237,6 +240,7 @@ impl Config {
         // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
+        b("LaunchBounce", &mut c.launch_bounce);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -335,6 +339,7 @@ impl Config {
             "AutoHideSpeed": self.hide_speed,
             "ReduceMotion": self.reduce_motion,
             "LiveGlass": self.live_glass,
+            "LaunchBounce": self.launch_bounce,
             "Language": self.language,
             "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,

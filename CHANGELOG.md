@@ -6,6 +6,19 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Animations → "Bounce icons while apps open" (`LaunchBounce` in config.json) turns off the launch
+  bounce. It stays on by default (#18).
+
+### Fixed
+- The menu bar clock and the clock widgets follow the Windows time format, so a 12-hour setting shows "11:42 PM"
+  instead of 23:42 (#21).
+- "Open MacDock at Login" works again when Task Manager's Startup apps had turned MacDock off, and the menu no longer
+  shows it as on in that case. If macdock.exe was moved, the login entry now points at the new place the next time
+  it starts (#25).
+- After a wallpaper change, the widgets take a fresh picture of the desktop instead of one from the middle of the
+  fade, so they no longer keep the old wallpaper's glass (#22).
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

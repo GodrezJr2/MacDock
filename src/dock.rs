@@ -1821,7 +1821,7 @@ impl Dock {
                     it.attention = false;
                 }
             }
-            if it.scale != target || (!it.leaving && it.presence != 1.0) || it.launching || it.attention || it.bounce_t > 0.0 {
+            if it.scale != target || (!it.leaving && it.presence != 1.0) || (it.launching && self.cfg.launch_bounce) || it.attention || it.bounce_t > 0.0 {
                 settled = false;
             }
         }
@@ -1852,7 +1852,7 @@ impl Dock {
                     it.bounce_t = 0.0;
                     it.attention_bounce = false;
                 }
-            } else if it.launching || it.bounce_t > 0.0 {
+            } else if (it.launching && self.cfg.launch_bounce) || it.bounce_t > 0.0 {
                 let prev = it.bounce_t % LAUNCH_PERIOD;
                 it.bounce_t += dt;
                 let cur = it.bounce_t % LAUNCH_PERIOD;

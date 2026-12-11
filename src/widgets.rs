@@ -702,7 +702,7 @@ impl Widgets {
             let tx = x + h + 4.0 * u;
             let tw = w - h - 20.0 * u;
             self.text(pm, tr(DAYS[t.wDayOfWeek as usize % 7]), 12.0, 700, self.accent(i), 0xFF, tx, y + 34.0 * u, 0);
-            self.text_fit(pm, &format!("{:02}:{:02}", t.wHour, t.wMinute), 44.0, 300, WHITE, 0xFF, tx - 2.0 * u, y + 52.0 * u, 0, tw);
+            self.text_fit(pm, &crate::i18n::hm(t.wHour, t.wMinute), 44.0, 300, WHITE, 0xFF, tx - 2.0 * u, y + 52.0 * u, 0, tw);
             let date = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}月{}日", t.wMonth, t.wDay) } else { format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12])) };
             self.text_fit(pm, &date, 13.0, 600, WHITE, 0xB0, tx, y + h - 48.0 * u, 0, tw);
         }
@@ -716,7 +716,7 @@ impl Widgets {
         let t = d.t;
         let big = if Self::wide(r) { 64.0 } else { 46.0 * k };
         self.text(pm, tr(DAYS[t.wDayOfWeek as usize % 7]), 12.0 * k.sqrt(), 700, self.accent(i), 0xFF, x + pad, y + pad, 0);
-        let time = format!("{:02}:{:02}", t.wHour, t.wMinute);
+        let time = crate::i18n::hm(t.wHour, t.wMinute);
         let ty = if Self::wide(r) { y + (h - self.line_h(big, 300)) / 2.0 } else { y + pad + 24.0 * u * k };
         self.text_fit(pm, &time, big, 300, WHITE, 0xFF, x + pad - 2.0 * u, ty, 0, w - 2.0 * pad);
         let date = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}月{}日", t.wMonth, t.wDay) } else { format!("{} {}", t.wDay, tr(MONTHS[(t.wMonth as usize + 11) % 12])) };
@@ -1563,6 +1563,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_TIMER if wp.0 == TIMER_WALLPAPER => {
             let _ = KillTimer(h, TIMER_WALLPAPER);
+            // the render shared with the dock may be from the middle of the fade (#22): take a fresh one
+            gfx::forget_desktop();
             with(|w| {
                 w.place();
                 w.render();
