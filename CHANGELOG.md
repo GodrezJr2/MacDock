@@ -6,6 +6,24 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
+### Added
+- Control Center pages: clicking the text of a tile opens its page inside the panel (back with the chevron or Esc),
+  instead of Windows Settings.
+  - Power Mode: Efficiency, Balanced and Performance with a check, and a note while Energy Saver holds the mode.
+  - Sound: volume and the list of output devices; a click makes one the default (speakers, headphones, a monitor).
+  - Display: the built-in screen's brightness and a slider for each external monitor that supports DDC/CI, plus
+    Dark Mode. On a desktop PC the Display tile now appears too and dims the external monitors.
+  - Bluetooth: an on/off switch and your paired devices, connected ones first, with battery level when known.
+- Settings → Dock → "Distance from the screen edge" (0 to 24 px, `DockGap` in config.json), so the dock can sit on
+  the bottom edge (#16). It stays at 6 px by default.
+- Settings → Menu Bar → "Solid menu bar when a window is maximized" (`MenuBarSolidWhenMaximized`), off by default (#23).
+- Alt+Tab can show one entry per window instead of one per app (`SwitcherPerWindow`), off by default (#15).
+
+### Fixed
+- MacDock could crash when the screen resolution changed, for example when leaving a full-screen game.
+
 ## [0.7.2] - 2026-12-12
 
 ### Changed
@@ -400,7 +418,9 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/GodrezJr2/MacDock/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GodrezJr2/MacDock/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...v0.6.3
@@ -427,3 +447,6 @@ AI usage flyouts) for Windows 11, written in Rust.
 [#1]: https://github.com/GodrezJr2/MacDock/issues/1
 [#2]: https://github.com/GodrezJr2/MacDock/issues/2
 [#3]: https://github.com/GodrezJr2/MacDock/issues/3
+[#15]: https://github.com/GodrezJr2/MacDock/issues/15
+[#16]: https://github.com/GodrezJr2/MacDock/issues/16
+[#23]: https://github.com/GodrezJr2/MacDock/issues/23
