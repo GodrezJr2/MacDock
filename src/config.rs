@@ -7,6 +7,8 @@ pub struct Config {
     pub pinned: Vec<String>,
     pub icon_size: f64,
     pub magnify: f64,
+    /// Gap between the dock and the bottom of the screen, in DIPs (0: the plate touches the edge).
+    pub dock_gap: f64,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub genie: bool,
@@ -94,6 +96,8 @@ pub const MAGNIFY: (f64, f64) = (1.0, 3.0);
 pub const GENIE_MS: (f64, f64) = (150.0, 1500.0);
 pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
+/// Settings slider range for the gap under the dock, in DIPs
+pub const DOCK_GAP: (f64, f64) = (0.0, 24.0);
 
 impl Config {
     /// Per-frame smoothing factor for a rate (1/s) scaled by a speed setting; 1 = jump there now.
@@ -217,6 +221,7 @@ impl Default for Config {
             .collect(),
             icon_size: 52.0,
             magnify: 1.75,
+            dock_gap: 6.0,
             hide_taskbar: true,
             menu_bar: true,
             genie: true,
@@ -371,6 +376,9 @@ impl Config {
         if let Some(x) = v.remove("Magnify").and_then(|x| x.as_f64()) {
             c.magnify = x.clamp(MAGNIFY.0, MAGNIFY.1);
         }
+        if let Some(x) = v.remove("DockGap").and_then(|x| x.as_f64()) {
+            c.dock_gap = x.clamp(DOCK_GAP.0, DOCK_GAP.1);
+        }
         c.extra = v;
         // docks set up before the Apps item existed get it once, after Finder (File Explorer) as on macOS;
         // removed later, it stays removed
@@ -438,6 +446,8 @@ impl Config {
         if let Value::Object(f) = fields {
             m.extend(f);
         }
+        // written apart: one more key in the json! above overflows the macro's recursion limit
+        m.insert("DockGap".into(), json!(self.dock_gap));
         Value::Object(m)
     }
 

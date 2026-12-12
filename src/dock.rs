@@ -28,7 +28,6 @@ use crate::{push, taskbar, tile, Ev};
 
 // macOS: the glass above and below a tile is ~35% of the tile (tiles fill ~88% of their box)
 const PAD: f64 = 13.0;
-const BOTTOM_GAP: f64 = 6.0;
 const RADIUS: f64 = 24.0;
 const PAD_X: f64 = 8.0;
 const CB_APPBAR: u32 = WM_APP + 1;
@@ -458,6 +457,11 @@ impl Dock {
     fn b(&self) -> f64 {
         self.cfg.icon_size.min(self.fit_b)
     }
+    /// Distance from the plate to the bottom of the screen (Settings: Distance from the screen edge). The window,
+    /// the AppBar strip and everything drawn on the plate are placed from it, so they all move together.
+    fn bottom_gap(&self) -> f64 {
+        self.cfg.dock_gap
+    }
     fn gap(&self) -> f64 {
         (self.b() * 0.14).round()
     }
@@ -548,7 +552,7 @@ impl Dock {
 
     /// Reserve the strip at the bottom so maximized windows stop above the dock.
     fn reserve(&mut self) {
-        let t = ((self.plate_h() + BOTTOM_GAP * 2.0) * self.dpi).round() as i32;
+        let t = ((self.plate_h() + self.bottom_gap() * 2.0) * self.dpi).round() as i32;
         let mut d = self.appbar_data();
         unsafe {
             if !self.appbar {
@@ -673,7 +677,8 @@ impl Dock {
         if old.show_recents != self.cfg.show_recents || old.downloads_stack != self.cfg.downloads_stack || old.dock_batteries != self.cfg.dock_batteries {
             self.refresh(false);
         }
-        let look = old.icon_size != self.cfg.icon_size || old.magnify != self.cfg.magnify || old.icon_tiles != self.cfg.icon_tiles;
+        // the gap moves the window and the AppBar strip, so it is laid out again like a size change
+        let look = old.icon_size != self.cfg.icon_size || old.magnify != self.cfg.magnify || old.icon_tiles != self.cfg.icon_tiles || old.dock_gap != self.cfg.dock_gap;
         if relayout && (look || self.look_pending) {
             self.look_pending = false;
             self.apply_display();
@@ -725,7 +730,7 @@ impl Dock {
     }
 
     fn slide(&self) -> f64 {
-        self.hide * (self.plate_h() + BOTTOM_GAP + 3.0)
+        self.hide * (self.plate_h() + self.bottom_gap() + 3.0)
     }
 
     // -------------------------------------------------------------- display changes
@@ -1144,7 +1149,7 @@ impl Dock {
         self.win_w = self
             .screen_w
             .min(self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + PAD_X * 2.0 + 2.0 * gap + 320.0);
-        self.win_h = BOTTOM_GAP + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
+        self.win_h = self.bottom_gap() + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
     }
 
     // -------------------------------------------------------------- badges
@@ -1283,7 +1288,7 @@ impl Dock {
             }
         }
         self.drag_x = mx;
-        self.drag_out = my < self.win_h - BOTTOM_GAP - self.plate_h() - 60.0;
+        self.drag_out = my < self.win_h - self.bottom_gap() - self.plate_h() - 60.0;
         // reorder as the dragged icon passes a neighbour's centre
         for oi in 0..self.items.len() {
             let other = &self.items[oi];
@@ -1368,7 +1373,7 @@ impl Dock {
     pub fn icon_rect_for(&mut self, hwnd: HWND) -> (f64, f64, f64, f64) {
         self.peek(1.4); // a hidden dock slides up to catch the window
         let b = self.b();
-        let plate_bottom = self.win_h - BOTTOM_GAP;
+        let plate_bottom = self.win_h - self.bottom_gap();
         let (wx, wy) = (self.win_x(), self.win_y());
         match self.items.iter().find(|i| !i.leaving && i.wins.iter().any(|w| w.hwnd == hwnd)) {
             Some(it) => (wx + it.x, wy + plate_bottom - PAD - it.size, it.size, it.size),
@@ -1407,8 +1412,8 @@ impl Dock {
     fn context_menu(&mut self) -> Option<Act> {
         crate::fan::hide();
         let (mx, my) = self.cursor();
-        let on_plate = my >= self.win_h - BOTTOM_GAP - self.plate_h() - 4.0;
-        let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - BOTTOM_GAP - PAD - self.items[i].size - 4.0));
+        let on_plate = my >= self.win_h - self.bottom_gap() - self.plate_h() - 4.0;
+        let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - self.bottom_gap() - PAD - self.items[i].size - 4.0));
         let dpi = self.dpi;
         let mut p = POINT::default();
         unsafe {
@@ -1514,7 +1519,7 @@ impl Dock {
                 }
                 // centred above the icon, its bottom a little over the icon's top
                 let slide = self.slide();
-                let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + slide - 6.0;
+                let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + slide - 6.0;
                 anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * dpi).round() as i32, (top * dpi).round() as i32);
             }
         }
@@ -1709,7 +1714,7 @@ impl Dock {
         entries.push(Entry::Sep);
         entries.push(Entry::item("Open in Explorer"));
         let it = &self.items[i];
-        let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
+        let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + self.slide() - 6.0;
         let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
@@ -1731,7 +1736,7 @@ impl Dock {
         entries.push(Entry::Sep);
         entries.push(Entry::item("Bluetooth & devices…"));
         let it = &self.items[i];
-        let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
+        let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + self.slide() - 6.0;
         let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
@@ -1773,7 +1778,7 @@ impl Dock {
 
         let (b, gap, plate_h, mag) = (self.b(), self.gap(), self.plate_h(), self.cfg.magnify);
         let (mx, my) = self.cursor();
-        let plate_bottom = self.win_h - BOTTOM_GAP;
+        let plate_bottom = self.win_h - self.bottom_gap();
         let plate_top = plate_bottom - plate_h;
         let tallest = self.items.iter().map(|i| i.size).fold(b, f64::max);
         let mut hovering = self.hide < 0.5

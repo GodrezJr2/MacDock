@@ -52,6 +52,8 @@ pub enum Key {
     /// index into config::TINT_COLORS
     DockTintColor,
     DockTintStrength,
+    /// the gap between the dock and the bottom of the screen, in DIPs
+    DockGap,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
@@ -91,7 +93,7 @@ const CUSTOM_RGB: f64 = 1000.0;
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
     let on = v >= 0.5;
-    let before = (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed);
+    let before = (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap);
     let flag = match k {
         Key::IconSize => {
             c.icon_size = v.round().clamp(config::ICON_SIZE.0, config::ICON_SIZE.1);
@@ -161,6 +163,10 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.dock_tint = "color".into(); // picking a colour is asking for it
             return changed;
         }
+        Key::DockGap => {
+            c.dock_gap = v.round().clamp(config::DOCK_GAP.0, config::DOCK_GAP.1);
+            None
+        }
         Key::DockTintStrength => {
             let s = ((v * 20.0).round() / 20.0).clamp(0.0, 1.0);
             let changed = c.dock_tint_strength != s;
@@ -198,7 +204,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             *f = on;
             changed
         }
-        None => before != (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed),
+        None => before != (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap),
     }
 }
 
@@ -284,7 +290,11 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
     let mut v: Vec<(&'static str, Vec<Row>)> = Vec::new();
     match p {
         0 => {
-            v.push(("", vec![Row::Slider(Key::IconSize, "Size", 32.0, 96.0), Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0)]));
+            v.push(("", vec![
+                Row::Slider(Key::IconSize, "Size", 32.0, 96.0),
+                Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
+                Row::Slider(Key::DockGap, "Distance from the screen edge", config::DOCK_GAP.0, config::DOCK_GAP.1),
+            ]));
             v.push(("", vec![
                 Row::Switch(Key::AutoHide, "Automatically hide the dock"),
                 Row::Switch(Key::Recents, "Show recent apps"),
@@ -398,7 +408,7 @@ impl Settings {
     fn label(&self, k: Key) -> String {
         let v = self.value(k);
         match k {
-            Key::IconSize => crate::i18n::fmt!("{v:.0} px", "{v:.0} 像素"),
+            Key::IconSize | Key::DockGap => crate::i18n::fmt!("{v:.0} px", "{v:.0} 像素"),
             Key::Magnify => {
                 if v <= 1.001 {
                     t("Off").into()
@@ -595,6 +605,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         // a #RRGGBB from config.json highlights none of the named ones
         Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
         Key::DockTintStrength => c.dock_tint_strength,
+        Key::DockGap => c.dock_gap,
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -632,7 +643,7 @@ const ALL: [Key; 37] = [
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
-    Key::DockTint, Key::DockTintColor, Key::DockTintStrength,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap,
 ];
 
 fn id_of(k: Key) -> u32 {
@@ -980,6 +991,16 @@ mod tests {
         }
         assert!(defaults_differing(&c).is_empty());
         assert_eq!(c.pinned, vec!["x.exe".to_string()]); // not a setting of this window
+    }
+
+    #[test]
+    fn dock_gap_rounds_and_clamps() {
+        let mut c = Config::default();
+        assert_eq!(c.dock_gap, 6.0, "the default keeps the dock where it was");
+        assert!(apply(&mut c, Key::DockGap, 0.4));
+        assert_eq!(c.dock_gap, 0.0);
+        assert!(apply(&mut c, Key::DockGap, 99.0));
+        assert_eq!(c.dock_gap, config::DOCK_GAP.1);
     }
 
     #[test]
