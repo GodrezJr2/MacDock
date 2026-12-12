@@ -32,6 +32,7 @@ pub enum Key {
     Widgets,
     Switcher,
     ThisScreen,
+    PerWindow,
     WinSpotlight,
     BatteryPct,
     SecondaryDocks,
@@ -179,6 +180,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::Widgets => Some(&mut c.desktop_widgets),
         Key::Switcher => Some(&mut c.app_switcher),
         Key::ThisScreen => Some(&mut c.switcher_this_screen),
+        Key::PerWindow => Some(&mut c.switcher_per_window),
         Key::WinSpotlight => Some(&mut c.win_spotlight),
         Key::BatteryPct => Some(&mut c.battery_percent),
         Key::SecondaryDocks => Some(&mut c.secondary_docks),
@@ -320,7 +322,10 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
         3 => {
             v.push(("", vec![Row::Switch(Key::Widgets, "Desktop widgets")]));
             let mut tab = vec![Row::Switch(Key::Switcher, "Mac-style Alt+Tab")];
-            if c.app_switcher { tab.push(Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only")); }
+            if c.app_switcher {
+                tab.push(Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only"));
+                tab.push(Row::Switch(Key::PerWindow, "Alt+Tab: one entry per window"));
+            }
             v.push(("", tab));
             v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors")]));
         }
@@ -603,6 +608,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Widgets => b(c.desktop_widgets),
         Key::Switcher => b(c.app_switcher),
         Key::ThisScreen => b(c.switcher_this_screen),
+        Key::PerWindow => b(c.switcher_per_window),
         Key::WinSpotlight => b(c.win_spotlight),
         Key::BatteryPct => b(c.battery_percent),
         Key::SecondaryDocks => b(c.secondary_docks),
@@ -621,9 +627,9 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 36] = [
+const ALL: [Key; 37] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength,

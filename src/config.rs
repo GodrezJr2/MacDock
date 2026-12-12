@@ -55,6 +55,8 @@ pub struct Config {
     pub app_switcher: bool,
     /// Alt+Tab lists only the windows on the monitor it opens on (and the current virtual desktop always).
     pub switcher_this_screen: bool,
+    /// Alt+Tab lists each window on its own (titled, in Z-order) instead of one icon per app.
+    pub switcher_per_window: bool,
     /// How long the Genie minimize takes, in ms (restoring takes a little less).
     pub genie_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
@@ -238,6 +240,7 @@ impl Default for Config {
             desktop_widgets: true,
             app_switcher: true,
             switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
+            switcher_per_window: false, // opt in: the one-icon-per-app list stays the default
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
@@ -308,6 +311,7 @@ impl Config {
         b("DesktopWidgets", &mut c.desktop_widgets);
         b("AppSwitcher", &mut c.app_switcher);
         b("SwitcherThisScreen", &mut c.switcher_this_screen);
+        b("SwitcherPerWindow", &mut c.switcher_per_window);
         b("ReduceMotion", &mut c.reduce_motion);
         // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
@@ -416,6 +420,7 @@ impl Config {
             "DesktopWidgets": self.desktop_widgets,
             "AppSwitcher": self.app_switcher,
             "SwitcherThisScreen": self.switcher_this_screen,
+            "SwitcherPerWindow": self.switcher_per_window,
             "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
@@ -460,6 +465,11 @@ impl Config {
 /// The Alt+Tab "this screen only" switch as it is on disk now (read per Alt+Tab, so it applies at once).
 pub fn switcher_this_screen() -> bool {
     read_disk().and_then(|v| v.get("SwitcherThisScreen").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_this_screen)
+}
+
+/// The Alt+Tab "one entry per window" switch as it is on disk now (read per Alt+Tab, so it applies at once).
+pub fn switcher_per_window() -> bool {
+    read_disk().and_then(|v| v.get("SwitcherPerWindow").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_per_window)
 }
 
 /// config.json as it is on disk now.

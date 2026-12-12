@@ -3,6 +3,8 @@
 //! that sleeps in GetMessage once nothing moves.
 
 #![windows_subsystem = "windows"]
+// the json! in config.rs writes out the whole config object: one more key than the default limit allows
+#![recursion_limit = "256"]
 
 mod backdrop;
 mod badges;

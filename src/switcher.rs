@@ -71,6 +71,7 @@ struct App {
     key: String,
     name: String,
     wins: Vec<HWND>, // front first
+    icon: String, // the Icon drawn: the app's, shared by all its windows when listed per window
 }
 
 /// An app's name and icon, kept across Alt+Tabs.
@@ -112,6 +113,9 @@ struct Switcher {
     vdm: Option<IVirtualDesktopManager>, // None if COM has no virtual desktops: every window is taken as on this one
     mon: isize, // HMONITOR the switcher opens on, picked per Alt+Tab
     this_screen: bool, // list only the windows on `mon`
+    per_window: bool, // one entry per window instead of one per app
+    vis: usize, // cells on the panel
+    first: usize, // index of the first cell on the panel: the others scroll
 }
 
 /// Whether a window is listed: on the current virtual desktop, and on the switcher's monitor when only
@@ -291,9 +295,12 @@ impl Switcher {
         let mut apps: Vec<App> = Vec::new();
         for w in &wins {
             let key = app_key(w);
-            if let Some(a) = apps.iter_mut().find(|a| a.key == key) {
-                a.wins.push(w.hwnd);
-                continue;
+            // per app (the default): a second window of an app joins the entry the first one made
+            if !self.per_window {
+                if let Some(a) = apps.iter_mut().find(|a| a.key == key) {
+                    a.wins.push(w.hwnd);
+                    continue;
+                }
             }
             let ic = self.icons.entry(key.clone()).or_insert_with(|| {
                 let mut name = shell::friendly_name(w.exe.as_deref(), w.aumid.as_deref(), &w.title);
@@ -310,10 +317,18 @@ impl Switcher {
                 };
                 Icon { name, src, exe: w.exe.clone(), pm: None, px: 0, asked: 0 }
             });
-            apps.push(App { key, name: ic.name.clone(), wins: vec![w.hwnd] });
+            if self.per_window {
+                // one entry per window, in Z-order: the title names it, the app's icon (shared by its windows)
+                // is what it draws. A window with no title is named after its app.
+                let title = w.title.trim();
+                let name = if title.is_empty() { ic.name.clone() } else { title.to_string() };
+                apps.push(App { key: format!("win:{}", w.hwnd.0 as isize), name, icon: key, wins: vec![w.hwnd] });
+            } else {
+                apps.push(App { key: key.clone(), name: ic.name.clone(), icon: key, wins: vec![w.hwnd] });
+            }
         }
         if self.icons.len() > ICON_CACHE {
-            self.icons.retain(|k, _| apps.iter().any(|a| &a.key == k));
+            self.icons.retain(|k, _| apps.iter().any(|a| &a.icon == k));
         }
         self.apps = apps;
     }
@@ -327,10 +342,10 @@ impl Switcher {
         }
         let tx = self.loader.get_or_insert_with(icon_loader);
         for a in &self.apps {
-            let Some(ic) = self.icons.get_mut(&a.key) else { continue };
+            let Some(ic) = self.icons.get_mut(&a.icon) else { continue };
             if ic.px != px && ic.asked != px {
                 ic.asked = px;
-                let _ = tx.send(IconJob { key: a.key.clone(), src: ic.src.clone(), exe: ic.exe.clone(), px });
+                let _ = tx.send(IconJob { key: a.icon.clone(), src: ic.src.clone(), exe: ic.exe.clone(), px });
             }
         }
     }
@@ -345,7 +360,7 @@ impl Switcher {
                 ic.pm = pm;
             }
             ic.px = px; // a failed load is not asked again at this size; an older icon stays
-            seen |= self.apps.iter().any(|a| a.key == key);
+            seen |= self.apps.iter().any(|a| a.icon == key);
         }
         if seen {
             self.render();
@@ -363,9 +378,12 @@ impl Switcher {
             let s = dx as f32 / 96.0;
             let r = mi.rcMonitor;
             let (mw, mh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-            let n = self.apps.len().max(1) as f32;
-            let mut cell = (ICON + 2.0 * CELL_PAD) * s;
             let max_w = mw - 2.0 * (MARGIN + 40.0) * s;
+            // a long list does not run off the screen: as many cells as fit are shown, the rest scroll into view
+            let fit = ((max_w - 2.0 * PAD * s) / (40.0 * s)).floor().max(1.0);
+            let n = (self.apps.len().max(1) as f32).min(fit);
+            self.vis = n as usize;
+            let mut cell = (ICON + 2.0 * CELL_PAD) * s;
             if 2.0 * PAD * s + n * cell > max_w {
                 cell = ((max_w - 2.0 * PAD * s) / n).max(40.0 * s); // many apps: smaller icons, like macOS
             }
@@ -390,11 +408,11 @@ impl Switcher {
 
     fn cell_origin(&self, i: usize) -> (f32, f32) {
         let (px, py, _, _) = self.panel();
-        (px + PAD * self.s + i as f32 * self.cell, py + PAD * self.s)
+        (px + PAD * self.s + (i as f32 - self.first as f32) * self.cell, py + PAD * self.s)
     }
 
     fn cell_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.apps.len()).find(|&i| {
+        (self.first..(self.first + self.vis).min(self.apps.len())).find(|&i| {
             let (cx, cy) = self.cell_origin(i);
             x >= cx && x < cx + self.cell && y >= cy && y < cy + self.cell
         })
@@ -455,9 +473,9 @@ impl Switcher {
         if let Some(p) = gfx::rrect(sx + 2.0 * s, sy + 2.0 * s, cell - 4.0 * s, cell - 4.0 * s, 20.0 * s * cell / ((ICON + 2.0 * CELL_PAD) * s)) {
             pm.fill_path(&p, &paint((255, 255, 255), 0x30), FillRule::Winding, Transform::identity(), None);
         }
-        for (i, a) in self.apps.iter().enumerate() {
+        for (i, a) in self.apps.iter().enumerate().skip(self.first).take(self.vis) {
             let (cx, cy) = self.cell_origin(i);
-            match self.icons.get(&a.key).and_then(|ic| ic.pm.as_ref()) {
+            match self.icons.get(&a.icon).and_then(|ic| ic.pm.as_ref()) {
                 Some(ic) => {
                     let k = target / ic.width().max(ic.height()) as f32;
                     let (iw, ih) = (ic.width() as f32 * k, ic.height() as f32 * k);
@@ -577,6 +595,8 @@ impl Switcher {
     fn start(&mut self, back: bool) {
         // read per Alt+Tab, so the Settings switch applies to the next one
         self.this_screen = config::switcher_this_screen();
+        self.per_window = config::switcher_per_window();
+        self.first = 0;
         self.mon = target_monitor();
         self.collect();
         if self.apps.is_empty() {
@@ -588,11 +608,28 @@ impl Switcher {
         self.spawn_glass();
         let n = self.apps.len();
         self.sel = if n == 1 { 0 } else if back { n - 1 } else { 1 };
+        self.reveal();
         // an unrelated key between Alt down and Alt up, or the foreground app opens its menu bar on Alt up
         dummy_key();
         unsafe {
             SetTimer(self.hwnd, TIMER_SHOW, SHOW_DELAY_MS, None);
             SetTimer(self.hwnd, TIMER_POLL, 50, None);
+        }
+    }
+
+    /// Scroll the panel so the selected cell is on it: the first cell moves only as far as it has to.
+    fn reveal(&mut self) {
+        let n = self.apps.len();
+        let vis = self.vis.min(n);
+        if vis == 0 {
+            self.first = 0;
+            return;
+        }
+        self.first = self.first.min(n - vis);
+        if self.sel < self.first {
+            self.first = self.sel;
+        } else if self.sel >= self.first + vis {
+            self.first = self.sel + 1 - vis;
         }
     }
 
@@ -604,6 +641,7 @@ impl Switcher {
         let now = Instant::now();
         self.slide = (self.shown && crate::flyout::motion()).then(|| (self.highlight_x(now), now));
         self.sel = i;
+        self.reveal();
         self.render();
     }
 
@@ -645,6 +683,7 @@ impl Switcher {
         self.slide = None;
         // fewer cells: a smaller panel, its glass captured again
         self.place();
+        self.reveal();
         self.want_icons();
         if self.shown {
             self.shown = false;
@@ -849,6 +888,7 @@ pub fn start() {
             hwnd, shell: Shell::default(), icons: HashMap::new(), icon_px: 0, loader: None, apps: Vec::new(), sel: 0,
             shown: false, s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, glass_job: None, surface: None,
             label: None, shown_at: None, slide: None, vdm, mon: target_monitor(), this_screen: true,
+            per_window: false, vis: 0, first: 0,
         };
         STATE.with(|st| *st.borrow_mut() = Some(sw));
         with(|s| {
@@ -900,6 +940,7 @@ mod tests {
             hwnd: HWND::default(), shell: Shell::default(), icons: HashMap::new(), icon_px: 0, loader: None, apps: Vec::new(),
             sel: 0, shown: true, s: 1.0, pos: (0, 0), size: (1, 1), cell: 1.0, glass: None, glass_job: None, surface: None,
             label: None, shown_at: None, slide: None, vdm: None, mon: target_monitor(), this_screen: true,
+            per_window: false, vis: 0, first: 0,
         };
         for (name, src) in [
             ("File Explorer", r"C:\Windows\explorer.exe"),
@@ -910,7 +951,7 @@ mod tests {
         ] {
             let key = format!("exe:{src}");
             sw.icons.insert(key.clone(), Icon { name: name.into(), src: src.into(), exe: None, pm: None, px: 0, asked: 0 });
-            sw.apps.push(App { key, name: name.into(), wins: Vec::new() });
+            sw.apps.push(App { icon: key.clone(), key, name: name.into(), wins: Vec::new() });
         }
         sw.place();
         let px = sw.icon_px;
