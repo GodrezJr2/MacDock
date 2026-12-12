@@ -140,7 +140,7 @@ thread_local! {
 }
 
 fn with<R>(f: impl FnOnce(&mut Fan) -> R) -> Option<R> {
-    STATE.with(|s| s.borrow_mut().as_mut().map(f))
+    STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
 
 fn ease_out(x: f32) -> f32 {

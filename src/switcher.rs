@@ -673,7 +673,7 @@ thread_local! {
 }
 
 fn with<R>(f: impl FnOnce(&mut Switcher) -> R) -> Option<R> {
-    STATE.with(|st| st.borrow_mut().as_mut().map(f))
+    STATE.with(|st| st.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
 }
 
 fn key_input(vk: u16, up: bool) -> INPUT {
