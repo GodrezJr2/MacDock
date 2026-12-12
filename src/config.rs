@@ -20,6 +20,9 @@ pub struct Config {
     pub badges: bool,
     /// Host the notification-area icons behind a ^ item in the menu bar.
     pub tray_icons: bool,
+    /// A maximized window under the menu bar turns the bar solid (dark or light by theme), as macOS does; off keeps
+    /// the bar as it is over every window.
+    pub menu_bar_solid: bool,
     /// Claude Code / Codex token burn and limits in the menu bar, read from their local logs.
     pub ai_usage: bool,
     /// Tokens per 5-hour Claude block that count as 100% (Claude Code logs no limit itself). None = no %.
@@ -229,6 +232,7 @@ impl Default for Config {
             auto_hide: false,
             badges: true,
             tray_icons: true,
+            menu_bar_solid: false,
             ai_usage: true,
             claude_limit_5h: None,
             claude_usage_oauth: false,
@@ -302,6 +306,7 @@ impl Config {
         b("AutoHide", &mut c.auto_hide);
         b("Badges", &mut c.badges);
         b("TrayIcons", &mut c.tray_icons);
+        b("MenuBarSolidWhenMaximized", &mut c.menu_bar_solid);
         b("AiUsage", &mut c.ai_usage);
         b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
@@ -448,6 +453,7 @@ impl Config {
         }
         // written apart: one more key in the json! above overflows the macro's recursion limit
         m.insert("DockGap".into(), json!(self.dock_gap));
+        m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
         Value::Object(m)
     }
 
@@ -533,6 +539,14 @@ mod tests {
         assert_eq!(Config::from_value(Some(json!({ "SecondaryDocks": "false", "AppsInDock": true }))).unwrap().secondary_docks, true);
         let legacy_saved = legacy.to_value();
         assert_eq!(legacy_saved["SecondaryDocks"], Value::Bool(true));
+    }
+
+    #[test]
+    fn menu_bar_solid_is_off_by_default_and_saved_under_its_name() {
+        assert!(!Config::default().menu_bar_solid);
+        let on = Config::from_value(Some(json!({ "MenuBarSolidWhenMaximized": true, "AppsInDock": true }))).unwrap();
+        assert!(on.menu_bar_solid);
+        assert_eq!(on.to_value()["MenuBarSolidWhenMaximized"], Value::Bool(true));
     }
 
     #[test]

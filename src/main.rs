@@ -229,6 +229,10 @@ impl App {
                 taskbar::keep_hidden(); // Explorer re-shows it as the fullscreen app leaves
             }
         }
+        // the same refresh asks whether a maximized window sits under the bar (its solid mode, if on)
+        if let Some(b) = self.bar.as_mut() {
+            b.poll_covered();
+        }
     }
 
     fn close_flyout(&mut self) {
@@ -410,6 +414,12 @@ impl App {
                         } else {
                             taskbar::restore(false);
                         }
+                    }
+                    Key::MenuBarSolid => {
+                        if let Some(b) = self.bar.as_mut() { b.set_solid_option(c.menu_bar_solid); }
+                    }
+                    Key::ReduceMotion => {
+                        if let Some(b) = self.bar.as_mut() { b.set_reduce_motion(c.reduce_motion); }
                     }
                     Key::BatteryPct | Key::AiUsage | Key::TrayIcons => {
                         let (o, on) = match k {
@@ -828,7 +838,12 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     let hwnd = dock::create_window();
     dropfiles::register(hwnd);
     let genie = cfg.genie.then(genie::Genie::new);
-    let bar = cfg.menu_bar.then(|| menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent));
+    let bar = cfg.menu_bar.then(|| {
+        let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
+        b.set_solid_option(cfg.menu_bar_solid);
+        b.set_reduce_motion(cfg.reduce_motion);
+        b
+    });
     if cfg.menu_bar && cfg.ai_usage {
         ai_usage::start(cfg.claude_limit_5h, cfg.claude_usage_oauth, || {});
     }

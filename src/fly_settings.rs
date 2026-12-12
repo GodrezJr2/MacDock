@@ -62,6 +62,8 @@ pub enum Key {
     /// 0 auto (December), 1 on, 2 off
     Seasonal,
     Snow,
+    /// the menu bar goes solid while a maximized window is under it
+    MenuBarSolid,
 }
 
 pub enum Change {
@@ -193,6 +195,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::AiUsage => Some(&mut c.ai_usage),
         Key::ClaudeOAuth => Some(&mut c.claude_usage_oauth),
         Key::TrayIcons => Some(&mut c.tray_icons),
+        Key::MenuBarSolid => Some(&mut c.menu_bar_solid),
         Key::Genie => Some(&mut c.genie),
         Key::ReduceMotion => Some(&mut c.reduce_motion),
         Key::LiveGlass => Some(&mut c.live_glass),
@@ -325,6 +328,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 bar.push(Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"));
                 bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
                 if c.ai_usage { bar.push(Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login")); }
+                bar.push(Row::Switch(Key::MenuBarSolid, "Solid menu bar when a window is maximized"));
             }
             v.push(("", bar));
             v.push(("", vec![Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar")]));
@@ -626,6 +630,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::AiUsage => b(c.ai_usage),
         Key::ClaudeOAuth => b(c.claude_usage_oauth),
         Key::TrayIcons => b(c.tray_icons),
+        Key::MenuBarSolid => b(c.menu_bar_solid),
         Key::Genie => b(c.genie),
         Key::ReduceMotion => b(c.reduce_motion),
         Key::LiveGlass => b(c.live_glass),
@@ -638,12 +643,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 37] = [
+const ALL: [Key; 39] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
-    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::MenuBarSolid,
 ];
 
 fn id_of(k: Key) -> u32 {

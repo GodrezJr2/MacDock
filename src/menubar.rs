@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
@@ -36,6 +37,9 @@ const TIMER_TICK: usize = 1;
 const TIMER_DISPLAY: usize = 2;
 /// a new wallpaper has faded in: read the desktop again
 const TIMER_WALLPAPER: usize = 3;
+/// the solid-menu-bar crossfade (about 150 ms of 16 ms steps)
+const TIMER_SOLID: usize = 4;
+const SOLID_STEP: f32 = 16.0 / 150.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const VK_CONTROL: u8 = 0x11;
@@ -445,6 +449,11 @@ pub struct MenuBar {
     tracking: bool,
     dirty: bool,
     pub auto_hide_dock: bool,
+    solid_opt: bool,      // Settings: go solid while a maximized window is under the bar
+    covered: bool,        // such a window is under the bar now
+    solid_mix: f32,       // 0 = the usual bar, 1 = solid; crossfades to `covered`
+    solid_dark: bool,     // the colour the solid bar takes: dark in Windows dark mode
+    reduce_motion: bool,  // snap instead of crossfading
 }
 
 impl MenuBar {
@@ -459,6 +468,7 @@ impl MenuBar {
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
+            solid_opt: false, covered: false, solid_mix: 0.0, solid_dark: false, reduce_motion: false,
         }
     }
 
@@ -705,6 +715,7 @@ impl MenuBar {
                 crate::flyout::forget_backdrop();
                 self.load_frost();
             }
+            BarEv::Timer(TIMER_SOLID) => self.step_solid(),
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
@@ -728,6 +739,59 @@ impl MenuBar {
         }
         self.render();
         None
+    }
+
+    /// Settings: the solid mode is on or off. Off, a bar that is solid right now goes back to the usual look.
+    pub fn set_solid_option(&mut self, on: bool) {
+        self.solid_opt = on;
+        if !on {
+            self.set_covered(false);
+            self.render();
+        }
+    }
+
+    /// Settings: Reduce motion snaps the solid bar instead of crossfading it.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+    }
+
+    /// Once per refresh (main.rs, next to the fullscreen check): is a maximized window under the bar? Asks Windows
+    /// only while the option is on, and only for the foreground window's rect; no hooks, no timer of its own.
+    pub fn poll_covered(&mut self) {
+        if !self.solid_opt || self.hidden {
+            return;
+        }
+        let covered = unsafe { covers_bar(self.px(H)) };
+        self.set_covered(covered);
+        self.render();
+    }
+
+    fn set_covered(&mut self, on: bool) {
+        if on == self.covered {
+            return;
+        }
+        self.covered = on;
+        if on {
+            self.solid_dark = crate::sysctl::system_dark();
+        }
+        if self.reduce_motion {
+            self.solid_mix = if on { 1.0 } else { 0.0 };
+            self.dirty = true;
+        } else {
+            unsafe { SetTimer(self.hwnd, TIMER_SOLID, 16, None) };
+        }
+    }
+
+    /// One frame of the crossfade; the timer stops once the bar has reached its state.
+    fn step_solid(&mut self) {
+        let target = if self.covered { 1.0 } else { 0.0 };
+        self.solid_mix = if self.solid_mix < target { (self.solid_mix + SOLID_STEP).min(target) } else { (self.solid_mix - SOLID_STEP).max(target) };
+        self.dirty = true;
+        if self.solid_mix == target {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_SOLID);
+            }
+        }
     }
 
     /// Draw again from scratch (the interface language changed).
@@ -1176,17 +1240,24 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             self.surface = Surface::new(w, h);
         }
         let dpi = self.dpi as f32;
+        // the content colour: white over the wallpaper, or the opposite of the solid colour once it is mostly solid
+        let text_dark = if self.solid_mix >= 0.5 { !self.solid_dark } else { self.dark_text };
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
         pm.fill(Color::from_rgba8(0, 0, 0, 1));
+        if self.solid_mix > 0.0 {
+            // a maximized window under the bar: a solid bar fades in over it, dark or light by the system theme
+            let v = if self.solid_dark { 30 } else { 246 };
+            pm.fill(Color::from_rgba8(v, v, v, (self.solid_mix * 255.0).round().max(1.0) as u8));
+        }
         let mut content = Pixmap::new(w, h).unwrap();
         for (i, s) in self.slots.iter().enumerate() {
             let lit = if self.open == Some(i) { 0x40 } else if self.hover == Some(i) { 0x30 } else { 0 };
             if lit > 0 {
                 if let Some(p) = gfx::rrect(s.x as f32 * dpi, 3.0 * dpi, s.w as f32 * dpi, (H as f32 - 6.0) * dpi, 5.0 * dpi) {
                     let mut paint = Paint::default();
-                    if self.dark_text {
+                    if text_dark {
                         paint.set_color_rgba8(0, 0, 0, lit / 2);
                     } else {
                         paint.set_color_rgba8(255, 255, 255, lit);
@@ -1246,7 +1317,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Clock => self.draw_text(&mut content, &self.clock, self.font(400), cx, mid),
             }
         }
-        if self.dark_text {
+        if text_dark {
             // bright wallpaper: the white glyphs turn black (coloured ones, like a charging battery, stay)
             for px in content.pixels_mut() {
                 let (r, g, b) = (px.red(), px.green(), px.blue());
@@ -1329,6 +1400,40 @@ fn white(a: u8) -> Paint<'static> {
     p.set_color_rgba8(255, 255, 255, a);
     p.anti_alias = true;
     p
+}
+
+/// The foreground window is a window of this monitor's width that reaches the bar's bottom edge: a maximized one
+/// (Windows keeps it under the AppBar space). GetWindowRect includes the invisible resize border, hence the slack.
+unsafe fn covers_bar(bar_px: i32) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() || shell::window_pid(fg) == std::process::id() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+        return false;
+    }
+    if GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, &mut cls) as usize;
+    let cls = String::from_utf16_lossy(&cls[..n]);
+    if ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&cls.as_str()) {
+        return false;
+    }
+    // the bar lives on the primary monitor only
+    let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    if MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != primary {
+        return false;
+    }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(primary, &mut mi).as_bool() {
+        return false;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(fg, &mut r).is_err() {
+        return false;
+    }
+    let m = mi.rcMonitor;
+    const SLACK: i32 = 16; // the invisible border of a maximized window
+    r.left <= m.left + SLACK && r.right >= m.right - SLACK && r.top <= m.top + bar_px + 2 && r.bottom > m.top + bar_px
 }
 
 fn draw_logo(pm: &mut Pixmap, x: f32, mid: f32, dpi: f32) {
