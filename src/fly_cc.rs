@@ -793,3 +793,48 @@ fn slider(ui: &mut Ui, id: u32, x: f32, y: f32, w: f32, v: f32, g: char) {
     ui.fill(x, y, fw, h, 13.0, white(0xFF));
     ui.glyph(x + 8.0 + 6.0, y + h / 2.0, g, 12.0, (0x55, 0x55, 0x5A, 0xFF));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Render every page with this machine's real devices to target/cc_<page>.png
+    /// (cargo test --release cc_snapshot -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn cc_snapshot() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let outs = sysctl::audio_outputs();
+        let mons = sysctl::monitors();
+        let devs = sysctl::bt_paired();
+        println!("outputs: {:?}", outs.iter().map(|o| (&o.name, o.default)).collect::<Vec<_>>());
+        println!("monitors: {:?}", mons.iter().map(|m| (&m.name, m.level)).collect::<Vec<_>>());
+        println!("bt: {:?}", devs.iter().map(|d| (&d.name, d.connected)).collect::<Vec<_>>());
+        for (lang, sfx) in [("en", ""), ("id", "_id")] {
+            crate::i18n::set(lang);
+            let mut cc = ControlCenter::new();
+            {
+                let mut s = cc.st.lock().unwrap();
+                s.wifi_on = Some(true);
+                s.wifi_sub = "Home".into();
+                s.bt = Some(true);
+                s.bt_looked = true;
+                s.volume = sysctl::volume();
+                s.brightness = sysctl::brightness().map(|b| b as f32 / 100.0);
+                s.saver = Some(false);
+                s.monitors = Some(sysctl::monitors());
+                s.outputs = Some(sysctl::audio_outputs());
+                s.bt_devs = Some(sysctl::bt_paired());
+            }
+            for (page, name) in [(Page::Main, "main"), (Page::Power, "power"), (Page::Sound, "sound"), (Page::Display, "display"), (Page::Bluetooth, "bluetooth")] {
+                cc.page = page;
+                let (w, h, px) = crate::flyout::snapshot(&mut cc, 1.25);
+                let path = format!(r"{}\target\cc_{name}{sfx}.png", env!("CARGO_MANIFEST_DIR"));
+                assert!(crate::gfx::save_png(&path, w, h, &px));
+            }
+        }
+        crate::i18n::set("en");
+    }
+}

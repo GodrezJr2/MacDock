@@ -367,7 +367,9 @@ fn monitor_names() -> std::collections::HashMap<String, String> {
 
 /// Every physical monitor that answers DDC/CI brightness, in a stable order, with f run on each handle.
 /// The handles are opened per call and destroyed after: a monitor plugged or unplugged since is picked up.
-fn each_ddc(mut f: impl FnMut(usize, windows::Win32::Foundation::HANDLE, &str)) {
+/// f gets (index, handle, name, (min, current, max)): DDC/CI wants ~50 ms between commands, so the probe's
+/// reading is handed on instead of asking the monitor again straight away (that second read failed: 0%).
+fn each_ddc(mut f: impl FnMut(usize, windows::Win32::Foundation::HANDLE, &str, (u32, u32, u32))) {
     use windows::Win32::Devices::Display::*;
     use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::*;
@@ -401,7 +403,7 @@ fn each_ddc(mut f: impl FnMut(usize, windows::Win32::Foundation::HANDLE, &str)) 
                 let d = p.szPhysicalMonitorDescription; // packed struct: copy before borrowing
                 let desc = String::from_utf16_lossy(&d).trim_end_matches('\0').to_string();
                 let name = names.get(&gdi).cloned().unwrap_or(desc);
-                f(idx, p.hPhysicalMonitor, &name);
+                f(idx, p.hPhysicalMonitor, &name, (lo, cur, hi));
                 idx += 1;
             }
             let _ = DestroyPhysicalMonitors(&phys);
@@ -411,13 +413,8 @@ fn each_ddc(mut f: impl FnMut(usize, windows::Win32::Foundation::HANDLE, &str)) 
 
 /// External monitors with DDC/CI brightness. Slow (DDC answers in ~40 ms a monitor): workers only.
 pub fn monitors() -> Vec<Monitor> {
-    use windows::Win32::Devices::Display::GetMonitorBrightness;
     let mut v = Vec::new();
-    each_ddc(|_, h, name| {
-        let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
-        unsafe {
-            GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi);
-        }
+    each_ddc(|_, _, name, (lo, cur, hi)| {
         let level = if hi > lo { ((cur.saturating_sub(lo)) * 100 / (hi - lo)).min(100) as u8 } else { cur.min(100) as u8 };
         v.push(Monitor { name: name.to_string(), level });
     });
@@ -426,14 +423,14 @@ pub fn monitors() -> Vec<Monitor> {
 
 /// Set monitor `index` (as monitors() lists them), or all of them with usize::MAX, to pct. Blocking.
 pub fn set_monitor_brightness((index, pct): (usize, u8)) {
-    use windows::Win32::Devices::Display::{GetMonitorBrightness, SetMonitorBrightness};
-    each_ddc(|i, h, _| {
+    use windows::Win32::Devices::Display::SetMonitorBrightness;
+    each_ddc(|i, h, _, (lo, _, hi)| {
         if index != usize::MAX && i != index {
             return;
         }
-        let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+        // the probe just talked to this monitor; DDC/CI drops a command sent too soon after another
+        std::thread::sleep(std::time::Duration::from_millis(50));
         unsafe {
-            GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi);
             let v = if hi > lo { lo + (hi - lo) * pct.min(100) as u32 / 100 } else { pct as u32 };
             SetMonitorBrightness(h, v);
         }

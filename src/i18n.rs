@@ -76,6 +76,9 @@ pub fn fill(template: &str, v: &str) -> String {
 fn id(s: &str) -> Option<&'static str> {
     Some(match s {
         // Control Center pages (0.8)
+        "Efficiency" => "Efisiensi",
+        "Balanced" => "Seimbang",
+        "Performance" => "Performa",
         "Power Mode" => "Mode Daya",
         "Output" => "Output",
         "Loading…" => "Memuat…",
