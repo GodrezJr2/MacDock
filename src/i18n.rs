@@ -75,6 +75,27 @@ pub fn fill(template: &str, v: &str) -> String {
 
 fn id(s: &str) -> Option<&'static str> {
     Some(match s {
+        // Control Center pages (0.8)
+        "Power Mode" => "Mode Daya",
+        "Output" => "Output",
+        "Loading…" => "Memuat…",
+        "No output devices" => "Tidak ada perangkat output",
+        "Built-in Display" => "Layar Bawaan",
+        "Looking for displays…" => "Mencari layar…",
+        "This display's brightness can't be changed from Windows (DDC/CI is off or unsupported)." => "Kecerahan layar ini tidak bisa diatur dari Windows (DDC/CI mati atau tidak didukung).",
+        "Dark Mode" => "Mode Gelap",
+        "Display Settings…" => "Pengaturan Layar…",
+        "Sound Settings…" => "Pengaturan Suara…",
+        "Power Settings…" => "Pengaturan Daya…",
+        "Bluetooth Settings…" => "Pengaturan Bluetooth…",
+        "No Bluetooth adapter found." => "Adaptor Bluetooth tidak ditemukan.",
+        "Bluetooth is off." => "Bluetooth mati.",
+        "My Devices" => "Perangkat Saya",
+        "Looking for devices…" => "Mencari perangkat…",
+        "No paired devices" => "Belum ada perangkat yang dipasangkan",
+        "Not Connected" => "Tidak Terhubung",
+        "Energy Saver is on, so Windows runs at Efficiency until it turns off." => "Penghemat Energi menyala, jadi Windows tetap di mode Efisiensi sampai dimatikan.",
+        "Speakers" => "Speaker",
         // menu bar
         "File" => "File",
         "Edit" => "Edit",
@@ -316,6 +337,24 @@ fn id(s: &str) -> Option<&'static str> {
 
 fn zh(s: &str) -> Option<&'static str> {
     Some(match s {
+        // Control Center pages (0.8)
+        "Output" => "输出",
+        "No output devices" => "没有输出设备",
+        "Built-in Display" => "内置显示器",
+        "Looking for displays…" => "正在查找显示器…",
+        "This display's brightness can't be changed from Windows (DDC/CI is off or unsupported)." => "无法从 Windows 调整此显示器的亮度（DDC/CI 已关闭或不受支持）。",
+        "Display Settings…" => "显示设置…",
+        "Sound Settings…" => "声音设置…",
+        "Power Settings…" => "电源设置…",
+        "Bluetooth Settings…" => "蓝牙设置…",
+        "No Bluetooth adapter found." => "未找到蓝牙适配器。",
+        "Bluetooth is off." => "蓝牙已关闭。",
+        "My Devices" => "我的设备",
+        "Looking for devices…" => "正在查找设备…",
+        "No paired devices" => "没有已配对的设备",
+        "Not Connected" => "未连接",
+        "Energy Saver is on, so Windows runs at Efficiency until it turns off." => "节能模式已开启，Windows 将保持最佳能效，直到其关闭。",
+        "Speakers" => "扬声器",
         "File" => "文件",
         "Edit" => "编辑",
         "View" => "显示",

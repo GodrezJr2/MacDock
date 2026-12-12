@@ -28,6 +28,26 @@ const ID_VOL: u32 = 9;
 const ID_PREV: u32 = 10;
 const ID_PLAY: u32 = 11;
 const ID_NEXT: u32 = 12;
+const ID_DISPLAY_TEXT: u32 = 13;
+const ID_SOUND_TEXT: u32 = 14;
+const ID_BACK: u32 = 20;
+const ID_FOOTER: u32 = 21;
+/// detail pages: power modes, output devices, monitor sliders, paired Bluetooth devices
+const ID_PM: u32 = 30;
+const ID_OUT: u32 = 40;
+const ID_MON: u32 = 60;
+const ID_BT_DEV: u32 = 100;
+const MAX_ROWS: usize = 16;
+
+/// The panel shows one page at a time; a tile's text opens its page, the chevron comes back (macOS).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Main,
+    Bluetooth,
+    Power,
+    Display,
+    Sound,
+}
 
 static MANAGER: Mutex<Option<Manager>> = Mutex::new(None);
 /// what the slow reads said last time (Energy Saver ~90 ms, the Wi-Fi name ~30 ms), shown while they run again
@@ -60,6 +80,12 @@ struct State {
     media: Option<Media>,
     /// Energy Saver holding the power mode, once read on the worker
     saver: Option<bool>,
+    /// external monitors with DDC/CI brightness (None: not read yet)
+    monitors: Option<Vec<sysctl::Monitor>>,
+    /// playback devices, read when the Sound page opens
+    outputs: Option<Vec<sysctl::AudioOut>>,
+    /// paired Bluetooth devices, read when the Bluetooth page opens
+    bt_devs: Option<Vec<sysctl::BtDevice>>,
 }
 
 /// (pending value, worker running)
@@ -76,6 +102,8 @@ pub struct ControlCenter {
     drag: Option<(u32, f32)>,
     bright_job: Job<u8>,
     vol_job: Job<f32>,
+    mon_job: Job<(usize, u8)>,
+    page: Page,
 }
 
 fn wifi_sub(on: Option<bool>) -> String {
@@ -136,6 +164,7 @@ impl ControlCenter {
             hwnd: 0, st: Arc::new(Mutex::new(st)), dark: sysctl::dark(), power: sysctl::power_mode(),
             saver: LAST_SAVER.load(std::sync::atomic::Ordering::Relaxed), drag: None,
             bright_job: Arc::new(Mutex::new((None, false))), vol_job: Arc::new(Mutex::new((None, false))),
+            mon_job: Arc::new(Mutex::new((None, false))), page: Page::Main,
         }
     }
 
@@ -182,12 +211,54 @@ impl ControlCenter {
 
     fn set_slider(&mut self, id: u32, v: f32) {
         self.drag = Some((id, v));
+        let pct = (v * 100.0).round() as u8;
         if id == ID_VOL {
             self.st.lock().unwrap().volume = Some(v);
             self.push_job(&self.vol_job.clone(), v, sysctl::set_volume);
+        } else if id >= ID_MON && id < ID_MON + MAX_ROWS as u32 {
+            let i = (id - ID_MON) as usize;
+            if let Some(m) = self.st.lock().unwrap().monitors.as_mut().and_then(|m| m.get_mut(i)) {
+                m.level = pct;
+            }
+            self.push_job(&self.mon_job.clone(), (i, pct), sysctl::set_monitor_brightness);
         } else {
-            self.st.lock().unwrap().brightness = Some(v);
-            self.push_job(&self.bright_job.clone(), (v * 100.0).round() as u8, sysctl::set_brightness);
+            let mut st = self.st.lock().unwrap();
+            if st.brightness.is_some() {
+                st.brightness = Some(v);
+                drop(st);
+                self.push_job(&self.bright_job.clone(), pct, sysctl::set_brightness);
+            } else {
+                // a desktop: the Display tile drives every external monitor together
+                for m in st.monitors.iter_mut().flatten() {
+                    m.level = pct;
+                }
+                drop(st);
+                self.push_job(&self.mon_job.clone(), (usize::MAX, pct), sysctl::set_monitor_brightness);
+            }
+        }
+    }
+
+    fn is_slider(id: u32) -> bool {
+        id == ID_BRIGHT || id == ID_VOL || (ID_MON..ID_MON + MAX_ROWS as u32).contains(&id)
+    }
+
+    fn open_page(&mut self, p: Page) {
+        self.page = p;
+        match p {
+            Page::Sound => self.work(|st| {
+                let outs = sysctl::audio_outputs();
+                let mut s = st.lock().unwrap();
+                s.outputs = Some(outs);
+            }),
+            Page::Bluetooth => self.work(|st| {
+                let devs = sysctl::bt_paired();
+                st.lock().unwrap().bt_devs = Some(devs);
+            }),
+            Page::Display => self.work(|st| {
+                let mons = sysctl::monitors();
+                st.lock().unwrap().monitors = Some(mons);
+            }),
+            Page::Power | Page::Main => {}
         }
     }
 
@@ -243,20 +314,35 @@ impl Content for ControlCenter {
             }
             let b = sysctl::brightness();
             st.lock().unwrap().brightness = b.map(|b| b as f32 / 100.0);
+            let mons = sysctl::monitors();
+            st.lock().unwrap().monitors = Some(mons);
         });
     }
     fn tick(&mut self) {
-        self.work(read_media);
+        match self.page {
+            // a device connecting or dropping shows within a couple of seconds
+            Page::Bluetooth => self.work(|st| {
+                let devs = sysctl::bt_paired();
+                st.lock().unwrap().bt_devs = Some(devs);
+            }),
+            _ => self.work(read_media),
+        }
+    }
+    fn key(&mut self, vk: u32) -> Cmd {
+        if vk == 0x1B && self.page != Page::Main {
+            self.page = Page::Main;
+        }
+        Cmd::None
     }
 
     fn press(&mut self, id: u32, fx: f32) {
-        if id == ID_BRIGHT || id == ID_VOL {
+        if Self::is_slider(id) {
             let v = self.slider_value(id, fx, SLIDER_W);
             self.set_slider(id, v);
         }
     }
     fn drag(&mut self, id: u32, fx: f32) {
-        if id == ID_BRIGHT || id == ID_VOL {
+        if Self::is_slider(id) {
             let v = self.slider_value(id, fx, SLIDER_W);
             self.set_slider(id, v);
         }
@@ -295,13 +381,67 @@ impl Content for ControlCenter {
                     s.bt = Some(!b);
                     !b
                 };
-                self.work(move |_| {
+                let page = self.page == Page::Bluetooth;
+                self.work(move |st| {
                     if let Some(r) = sysctl::bluetooth() {
                         sysctl::set_radio(&r, on);
                     }
+                    if page && on {
+                        // paired devices reconnect a moment after the radio comes up
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        let devs = sysctl::bt_paired();
+                        st.lock().unwrap().bt_devs = Some(devs);
+                    }
                 });
             }
-            ID_BT_TEXT => return Cmd::Launch("ms-settings:bluetooth".into()),
+            ID_BT_TEXT => self.open_page(Page::Bluetooth),
+            ID_POWER_TEXT => self.open_page(Page::Power),
+            ID_DISPLAY_TEXT => self.open_page(Page::Display),
+            ID_SOUND_TEXT => self.open_page(Page::Sound),
+            ID_BACK => self.page = Page::Main,
+            ID_FOOTER => {
+                return Cmd::Launch(
+                    match self.page {
+                        Page::Bluetooth => "ms-settings:bluetooth",
+                        Page::Power => "ms-settings:powersleep",
+                        Page::Display => "ms-settings:display",
+                        _ => "ms-settings:sound",
+                    }
+                    .into(),
+                )
+            }
+            id if (ID_PM..ID_PM + 3).contains(&id) => {
+                sysctl::set_power_mode((id - ID_PM) as usize);
+                self.power = sysctl::power_mode();
+                self.work(|st| {
+                    let saver = sysctl::power_saver();
+                    LAST_SAVER.store(saver, std::sync::atomic::Ordering::Relaxed);
+                    st.lock().unwrap().saver = Some(saver);
+                });
+            }
+            id if (ID_OUT..ID_OUT + MAX_ROWS as u32).contains(&id) => {
+                let i = (id - ID_OUT) as usize;
+                let target = {
+                    let mut s = self.st.lock().unwrap();
+                    let Some(outs) = s.outputs.as_mut() else { return Cmd::None };
+                    let Some(t) = outs.get(i).map(|o| o.id.clone()) else { return Cmd::None };
+                    // tick it at once; the worker reads back what Windows actually did
+                    for (j, o) in outs.iter_mut().enumerate() {
+                        o.default = j == i;
+                    }
+                    t
+                };
+                self.work(move |st| {
+                    sysctl::set_audio_output(&target);
+                    let outs = sysctl::audio_outputs();
+                    let vol = sysctl::volume();
+                    let mut s = st.lock().unwrap();
+                    s.outputs = Some(outs);
+                    s.volume = vol;
+                });
+            }
+            // connecting goes through Windows for now: the row opens the Bluetooth page of Settings
+            id if (ID_BT_DEV..ID_BT_DEV + MAX_ROWS as u32).contains(&id) => return Cmd::Launch("ms-settings:bluetooth".into()),
             ID_DARK => {
                 self.dark = !self.dark;
                 let d = self.dark;
@@ -317,7 +457,6 @@ impl Content for ControlCenter {
                     st.lock().unwrap().saver = Some(saver);
                 });
             }
-            ID_POWER_TEXT => return Cmd::Launch("ms-settings:powersleep".into()),
             ID_PREV | ID_PLAY | ID_NEXT => self.media_cmd(id),
             _ => {}
         }
@@ -325,8 +464,21 @@ impl Content for ControlCenter {
     }
 
     fn draw(&mut self, ui: &mut Ui) -> f32 {
+        let arc = self.st.clone();
+        let st = arc.lock().unwrap();
+        match self.page {
+            Page::Main => self.draw_main(ui, &st),
+            Page::Power => self.draw_power(ui, &st),
+            Page::Sound => self.draw_sound(ui, &st),
+            Page::Display => self.draw_display(ui, &st),
+            Page::Bluetooth => self.draw_bluetooth(ui, &st),
+        }
+    }
+}
+
+impl ControlCenter {
+    fn draw_main(&mut self, ui: &mut Ui, st: &State) -> f32 {
         let w = ui.w;
-        let st = self.st.lock().unwrap();
         let col = (w - 8.0) / 2.0;
         let row_h = 32.0;
 
@@ -360,13 +512,20 @@ impl Content for ControlCenter {
 
         // display and sound
         let title_h = ui.line_h(12.5, 600);
-        for (id, title, v) in [(ID_BRIGHT, "Display", st.brightness), (ID_VOL, "Sound", st.volume)] {
-            if id == ID_BRIGHT && v.is_none() && st.bt_looked {
-                continue; // no adjustable panel (desktop monitor)
+        // a desktop has no panel brightness: the tile then drives the external monitors (DDC/CI)
+        let ext = st.monitors.as_ref().and_then(|m| m.first()).map(|m| m.level as f32 / 100.0);
+        for (id, text_id, title, v) in [(ID_BRIGHT, ID_DISPLAY_TEXT, "Display", st.brightness.or(ext)), (ID_VOL, ID_SOUND_TEXT, "Sound", st.volume)] {
+            if id == ID_BRIGHT && v.is_none() && st.monitors.is_some() {
+                continue; // nothing adjustable (a monitor without DDC/CI)
             }
             let h = 10.0 + title_h + 8.0 + 26.0 + 10.0;
             tile(ui, 0.0, y, w, h);
+            // the title row opens the page (chevron on the right, as macOS)
+            if ui.hit(text_id, 4.0, y + 4.0, w - 8.0, title_h + 12.0) {
+                ui.fill(4.0, y + 4.0, w - 8.0, title_h + 12.0, 8.0, white(0x10));
+            }
             ui.text(12.0, y + 10.0, crate::i18n::t(title), 12.5, 600, white(0xF2), 0.0);
+            ui.glyph(w - 16.0, y + 10.0 + title_h / 2.0, '', 9.0, white(0x80));
             let sy = y + 10.0 + title_h + 8.0;
             let v = self.drag.filter(|d| d.0 == id).map(|d| d.1).or(v).unwrap_or(0.0);
             let g = if id == ID_BRIGHT {
@@ -420,6 +579,188 @@ impl Content for ControlCenter {
         }
         y - 8.0
     }
+
+    fn draw_power(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let w = ui.w;
+        let mut y = header(ui, crate::i18n::t("Power Mode"));
+        for (i, (name, _)) in sysctl::POWER_MODES.iter().enumerate() {
+            let g = ['\u{EC0A}', '\u{E83F}', '\u{E945}'][i];
+            y += choice_row(ui, ID_PM + i as u32, y, w, g, crate::i18n::t(name), None, self.power == i);
+        }
+        if st.saver.unwrap_or(self.saver) {
+            y += 6.0;
+            y += ui.text_wrap(10.0, y, crate::i18n::t("Energy Saver is on, so Windows runs at Efficiency until it turns off."), 11.5, 400, white(0x99), w - 20.0);
+        }
+        footer(ui, y, w, crate::i18n::t("Power Settings…"))
+    }
+
+    fn draw_sound(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let w = ui.w;
+        let mut y = header(ui, crate::i18n::t("Sound"));
+        let v = self.drag.filter(|d| d.0 == ID_VOL).map(|d| d.1).or(st.volume).unwrap_or(0.0);
+        slider(ui, ID_VOL, 10.0, y, SLIDER_W, v, vol_glyph(v));
+        y += 26.0 + 12.0;
+        y = section(ui, y, crate::i18n::t("Output"));
+        match &st.outputs {
+            None => y += note(ui, y, w, crate::i18n::t("Loading…")),
+            Some(o) if o.is_empty() => y += note(ui, y, w, crate::i18n::t("No output devices")),
+            Some(outs) => {
+                for (i, o) in outs.iter().take(MAX_ROWS).enumerate() {
+                    let n = o.name.to_lowercase();
+                    let g = if ["headphone", "headset", "earbud", "buds", "airpods"].iter().any(|k| n.contains(k)) { '\u{E7F6}' } else { '\u{E767}' };
+                    y += choice_row(ui, ID_OUT + i as u32, y, w, g, &o.name, None, o.default);
+                }
+            }
+        }
+        footer(ui, y, w, crate::i18n::t("Sound Settings…"))
+    }
+
+    fn draw_display(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let w = ui.w;
+        let mut y = header(ui, crate::i18n::t("Display"));
+        let lh = ui.line_h(11.5, 600);
+        let mut any = false;
+        if let Some(b) = st.brightness {
+            any = true;
+            ui.text(10.0, y, crate::i18n::t("Built-in Display"), 11.5, 600, white(0x99), w - 20.0);
+            y += lh + 4.0;
+            let v = self.drag.filter(|d| d.0 == ID_BRIGHT).map(|d| d.1).unwrap_or(b);
+            slider(ui, ID_BRIGHT, 10.0, y, SLIDER_W, v, '\u{E706}');
+            y += 26.0 + 10.0;
+        }
+        for (i, m) in st.monitors.iter().flatten().take(MAX_ROWS).enumerate() {
+            any = true;
+            let id = ID_MON + i as u32;
+            ui.text(10.0, y, &m.name, 11.5, 600, white(0x99), w - 20.0);
+            y += lh + 4.0;
+            let v = self.drag.filter(|d| d.0 == id).map(|d| d.1).unwrap_or(m.level as f32 / 100.0);
+            slider(ui, id, 10.0, y, SLIDER_W, v, '\u{E706}');
+            y += 26.0 + 10.0;
+        }
+        if !any {
+            let msg = if st.monitors.is_none() { "Looking for displays…" } else { "This display's brightness can't be changed from Windows (DDC/CI is off or unsupported)." };
+            y += note(ui, y, w, crate::i18n::t(msg));
+        }
+        // dark mode lives here too, as a switch row
+        y += 2.0;
+        let rh = 32.0;
+        ui.row(ID_DARK, 0.0, y, w, rh);
+        ui.glyph(22.0, y + rh / 2.0, '\u{E708}', 13.0, white(0xF2));
+        ui.text_mid(42.0, y + rh / 2.0, crate::i18n::t("Dark Mode"), 12.5, 500, white(0xF2), w - 42.0 - 52.0);
+        ui.switch(ID_DARK, w - 10.0 - 36.0, y + (rh - 20.0) / 2.0, self.dark);
+        y += rh;
+        footer(ui, y, w, crate::i18n::t("Display Settings…"))
+    }
+
+    fn draw_bluetooth(&mut self, ui: &mut Ui, st: &State) -> f32 {
+        let w = ui.w;
+        let mut y = header(ui, crate::i18n::t("Bluetooth"));
+        if let Some(on) = st.bt {
+            ui.switch(ID_BT_DOT, w - 10.0 - 36.0, 4.0, on);
+        }
+        match st.bt {
+            None if st.bt_looked => y += note(ui, y, w, crate::i18n::t("No Bluetooth adapter found.")),
+            None => y += note(ui, y, w, crate::i18n::t("Loading…")),
+            Some(false) => y += note(ui, y, w, crate::i18n::t("Bluetooth is off.")),
+            Some(true) => {
+                y = section(ui, y, crate::i18n::t("My Devices"));
+                let batt = crate::wireless::devices().0;
+                match &st.bt_devs {
+                    None => y += note(ui, y, w, crate::i18n::t("Looking for devices…")),
+                    Some(d) if d.is_empty() => y += note(ui, y, w, crate::i18n::t("No paired devices")),
+                    Some(devs) => {
+                        for (i, d) in devs.iter().take(MAX_ROWS).enumerate() {
+                            let mut sub = crate::i18n::t(if d.connected { "Connected" } else { "Not Connected" }).to_string();
+                            let n = d.name.to_lowercase();
+                            if let Some(b) = batt.iter().find(|b| b.known && { let bn = b.name.to_lowercase(); bn.contains(&n) || n.contains(&bn) }) {
+                                sub = format!("{sub} · {}%", b.level);
+                            }
+                            let g = if ["headphone", "headset", "earbud", "buds", "airpods"].iter().any(|k| n.contains(k)) {
+                                '\u{E7F6}'
+                            } else if n.contains("mouse") || n.contains("mx ") {
+                                '\u{E962}'
+                            } else if n.contains("keyboard") || n.contains("keys") {
+                                '\u{E765}'
+                            } else if n.contains("controller") || n.contains("gamepad") {
+                                '\u{E7FC}'
+                            } else {
+                                '\u{E702}'
+                            };
+                            y += choice_row(ui, ID_BT_DEV + i as u32, y, w, g, &d.name, Some(&sub), d.connected);
+                        }
+                    }
+                }
+            }
+        }
+        footer(ui, y, w, crate::i18n::t("Bluetooth Settings…"))
+    }
+}
+
+fn vol_glyph(v: f32) -> char {
+    if v <= 0.001 {
+        '\u{E74F}'
+    } else if v < 0.34 {
+        '\u{E993}'
+    } else if v < 0.67 {
+        '\u{E994}'
+    } else {
+        '\u{E995}'
+    }
+}
+
+/// Back chevron and the page title; returns where the page's content starts.
+fn header(ui: &mut Ui, title: &str) -> f32 {
+    if ui.hit(ID_BACK, 0.0, 0.0, 28.0, 28.0) {
+        ui.circle(14.0, 14.0, 14.0, white(0x1C));
+    }
+    ui.glyph(14.0, 14.0, '\u{E76B}', 11.0, white(0xF2));
+    ui.text_mid(32.0, 14.0, title, 13.5, 600, white(0xF2), 0.0);
+    36.0
+}
+
+fn section(ui: &mut Ui, y: f32, label: &str) -> f32 {
+    ui.text(10.0, y, label, 11.5, 600, white(0x80), 0.0);
+    y + ui.line_h(11.5, 600) + 4.0
+}
+
+fn note(ui: &mut Ui, y: f32, w: f32, msg: &str) -> f32 {
+    ui.text_wrap(10.0, y, msg, 11.5, 400, white(0x99), w - 20.0) + 6.0
+}
+
+/// A row with a round icon (blue when chosen or connected), a name, an optional status line and a check.
+#[allow(clippy::too_many_arguments)]
+fn choice_row(ui: &mut Ui, id: u32, y: f32, w: f32, g: char, title: &str, sub: Option<&str>, on: bool) -> f32 {
+    let h = if sub.is_some() { 42.0 } else { 36.0 };
+    ui.row(id, 0.0, y, w, h);
+    let cy = y + h / 2.0;
+    ui.circle(24.0, cy, 13.0, if on { ACCENT4 } else { OFF });
+    ui.glyph(24.0, cy, g, 12.0, white(0xFF));
+    let tx = 46.0;
+    let tw = w - tx - 30.0;
+    match sub {
+        Some(s) => {
+            let (h1, h2) = (ui.line_h(12.5, 500), ui.line_h(11.0, 400));
+            let ty = cy - (h1 + h2) / 2.0;
+            ui.text(tx, ty, title, 12.5, 500, white(0xF2), tw);
+            ui.text(tx, ty + h1, s, 11.0, 400, white(0x99), tw);
+        }
+        None => {
+            ui.text_mid(tx, cy, title, 12.5, 500, white(0xF2), tw);
+        }
+    }
+    if on && sub.is_none() {
+        ui.glyph(w - 16.0, cy, '\u{E73E}', 11.0, white(0xF2));
+    }
+    h
+}
+
+/// Divider and the "X Settings…" link at the bottom of a page; returns the content height.
+fn footer(ui: &mut Ui, y: f32, w: f32, label: &str) -> f32 {
+    ui.fill(6.0, y + 5.0, w - 12.0, 1.0, 0.0, white(0x1A));
+    let ry = y + 10.0;
+    ui.row(ID_FOOTER, 0.0, ry, w, 28.0);
+    ui.text_mid(10.0, ry + 14.0, label, 12.5, 400, white(0xE6), w - 20.0);
+    ry + 28.0
 }
 
 fn tile(ui: &mut Ui, x: f32, y: f32, w: f32, h: f32) {

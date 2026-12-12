@@ -231,3 +231,250 @@ pub fn set_power_mode(i: usize) {
         f(&g);
     }
 }
+
+
+// ---- audio outputs (Control Center's Sound page)
+
+pub struct AudioOut {
+    pub id: String,
+    pub name: String,
+    pub default: bool,
+}
+
+/// PKEY_Device_FriendlyName ("Speakers (Realtek(R) Audio)")
+const PKEY_FRIENDLY: windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY = windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
+
+fn take_pwstr(p: windows::core::PWSTR) -> String {
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
+/// Active playback devices, the default one marked. Blocking (COM, ~5 ms a device).
+pub fn audio_outputs() -> Vec<AudioOut> {
+    use windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let def = en.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| d.GetId()).map(take_pwstr).unwrap_or_default();
+        let Ok(col) = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..col.GetCount().unwrap_or(0) {
+            let Ok(d) = col.Item(i) else { continue };
+            let Ok(id) = d.GetId().map(take_pwstr) else { continue };
+            let name = d
+                .OpenPropertyStore(windows::Win32::System::Com::STGM_READ)
+                .and_then(|ps| ps.GetValue(&PKEY_FRIENDLY))
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let name = if name.is_empty() { crate::i18n::t("Speakers").to_string() } else { name };
+            out.push(AudioOut { default: id == def, id, name });
+        }
+    }
+    out
+}
+
+/// Undocumented but stable since Windows 7: what the Sound control panel, EarTrumpet and SoundSwitch use
+/// to change the default device. Only SetDefaultEndpoint (the 11th method) is called; the ones before it
+/// are declared so the vtable lines up.
+mod policy {
+    // the interface macro takes no attributes, so the COM method names are allowed here
+    #![allow(non_snake_case)]
+    use windows::core::PCWSTR;
+    #[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    pub unsafe trait IPolicyConfig: windows::core::IUnknown {
+        fn GetMixFormat(&self, a: PCWSTR, b: *mut *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn GetDeviceFormat(&self, a: PCWSTR, b: i32, c: *mut *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn ResetDeviceFormat(&self, a: PCWSTR) -> windows::core::HRESULT;
+        fn SetDeviceFormat(&self, a: PCWSTR, b: *mut core::ffi::c_void, c: *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn GetProcessingPeriod(&self, a: PCWSTR, b: i32, c: *mut i64, d: *mut i64) -> windows::core::HRESULT;
+        fn SetProcessingPeriod(&self, a: PCWSTR, b: *mut i64) -> windows::core::HRESULT;
+        fn GetShareMode(&self, a: PCWSTR, b: *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn SetShareMode(&self, a: PCWSTR, b: *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn GetPropertyValue(&self, a: PCWSTR, fx: i32, b: *const core::ffi::c_void, c: *mut core::ffi::c_void) -> windows::core::HRESULT;
+        fn SetPropertyValue(&self, a: PCWSTR, fx: i32, b: *const core::ffi::c_void, c: *const core::ffi::c_void) -> windows::core::HRESULT;
+        fn SetDefaultEndpoint(&self, id: PCWSTR, role: u32) -> windows::core::HRESULT;
+        fn SetEndpointVisibility(&self, id: PCWSTR, visible: i32) -> windows::core::HRESULT;
+    }
+
+    pub fn set_default(pc: &IPolicyConfig, id: PCWSTR, role: u32) -> bool {
+        unsafe { pc.SetDefaultEndpoint(id, role).is_ok() }
+    }
+}
+use policy::IPolicyConfig;
+
+const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// Make this device the default for all three roles (console, multimedia, communications), as the
+/// Sound control panel's "Set Default" does. Blocking.
+pub fn set_audio_output(id: &str) -> bool {
+    unsafe {
+        let Ok(pc) = CoCreateInstance::<_, IPolicyConfig>(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) else { return false };
+        let w = crate::shell::wide(id);
+        (0..3u32).all(|role| policy::set_default(&pc, PCWSTR(w.as_ptr()), role))
+    }
+}
+
+// ---- external monitors (DDC/CI brightness)
+
+pub struct Monitor {
+    pub name: String,
+    /// 0-100
+    pub level: u8,
+}
+
+/// Friendly names ("DELL U2720Q") keyed by GDI device ("\\.\DISPLAY2"), from the display config.
+fn monitor_names() -> std::collections::HashMap<String, String> {
+    use windows::Win32::Devices::Display::*;
+    let mut map = std::collections::HashMap::new();
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+            return map;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
+            return map;
+        }
+        for p in &paths[..np as usize] {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            src.header.adapterId = p.sourceInfo.adapterId;
+            src.header.id = p.sourceInfo.id;
+            let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            tgt.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tgt.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+            tgt.header.adapterId = p.targetInfo.adapterId;
+            tgt.header.id = p.targetInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 || DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
+                continue;
+            }
+            let s = String::from_utf16_lossy(&src.viewGdiDeviceName).trim_end_matches('\0').to_string();
+            let t = String::from_utf16_lossy(&tgt.monitorFriendlyDeviceName).trim_end_matches('\0').to_string();
+            if !t.is_empty() {
+                map.insert(s, t);
+            }
+        }
+    }
+    map
+}
+
+/// Every physical monitor that answers DDC/CI brightness, in a stable order, with f run on each handle.
+/// The handles are opened per call and destroyed after: a monitor plugged or unplugged since is picked up.
+fn each_ddc(mut f: impl FnMut(usize, windows::Win32::Foundation::HANDLE, &str)) {
+    use windows::Win32::Devices::Display::*;
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        (*(lp.0 as *mut Vec<HMONITOR>)).push(h);
+        true.into()
+    }
+    let mut mons: Vec<HMONITOR> = Vec::new();
+    let names = monitor_names();
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect), LPARAM(&mut mons as *mut _ as isize));
+        let mut idx = 0;
+        for hm in mons {
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            let _ = GetMonitorInfoW(hm, &mut mi as *mut _ as *mut MONITORINFO);
+            let gdi = String::from_utf16_lossy(&mi.szDevice).trim_end_matches('\0').to_string();
+            let mut n = 0u32;
+            if GetNumberOfPhysicalMonitorsFromHMONITOR(hm, &mut n).is_err() || n == 0 {
+                continue;
+            }
+            let mut phys = vec![PHYSICAL_MONITOR::default(); n as usize];
+            if GetPhysicalMonitorsFromHMONITOR(hm, &mut phys).is_err() {
+                continue;
+            }
+            for p in &phys {
+                let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+                if GetMonitorBrightness(p.hPhysicalMonitor, &mut lo, &mut cur, &mut hi) == 0 {
+                    continue; // the built-in panel and monitors with DDC/CI off land here
+                }
+                let d = p.szPhysicalMonitorDescription; // packed struct: copy before borrowing
+                let desc = String::from_utf16_lossy(&d).trim_end_matches('\0').to_string();
+                let name = names.get(&gdi).cloned().unwrap_or(desc);
+                f(idx, p.hPhysicalMonitor, &name);
+                idx += 1;
+            }
+            let _ = DestroyPhysicalMonitors(&phys);
+        }
+    }
+}
+
+/// External monitors with DDC/CI brightness. Slow (DDC answers in ~40 ms a monitor): workers only.
+pub fn monitors() -> Vec<Monitor> {
+    use windows::Win32::Devices::Display::GetMonitorBrightness;
+    let mut v = Vec::new();
+    each_ddc(|_, h, name| {
+        let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+        unsafe {
+            GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi);
+        }
+        let level = if hi > lo { ((cur.saturating_sub(lo)) * 100 / (hi - lo)).min(100) as u8 } else { cur.min(100) as u8 };
+        v.push(Monitor { name: name.to_string(), level });
+    });
+    v
+}
+
+/// Set monitor `index` (as monitors() lists them), or all of them with usize::MAX, to pct. Blocking.
+pub fn set_monitor_brightness((index, pct): (usize, u8)) {
+    use windows::Win32::Devices::Display::{GetMonitorBrightness, SetMonitorBrightness};
+    each_ddc(|i, h, _| {
+        if index != usize::MAX && i != index {
+            return;
+        }
+        let (mut lo, mut cur, mut hi) = (0u32, 0u32, 0u32);
+        unsafe {
+            GetMonitorBrightness(h, &mut lo, &mut cur, &mut hi);
+            let v = if hi > lo { lo + (hi - lo) * pct.min(100) as u32 / 100 } else { pct as u32 };
+            SetMonitorBrightness(h, v);
+        }
+    });
+}
+
+// ---- paired Bluetooth devices (Control Center's Bluetooth page)
+
+pub struct BtDevice {
+    pub name: String,
+    pub connected: bool,
+}
+
+/// Paired Classic and LE devices, one row per name (a headset shows up as both), connected ones first.
+/// Blocking (~100-300 ms): workers only.
+pub fn bt_paired() -> Vec<BtDevice> {
+    use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
+    use windows::Devices::Enumeration::DeviceInformation;
+    let mut out: Vec<BtDevice> = Vec::new();
+    for le in [false, true] {
+        let sel = if le { BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) } else { BluetoothDevice::GetDeviceSelectorFromPairingState(true) };
+        let Ok(sel) = sel else { continue };
+        let Ok(list) = DeviceInformation::FindAllAsyncAqsFilter(&sel).and_then(|o| o.get()) else { continue };
+        for di in list {
+            let (Ok(id), Ok(name)) = (di.Id(), di.Name()) else { continue };
+            let name = name.to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let connected = if le {
+                BluetoothLEDevice::FromIdAsync(&id).and_then(|o| o.get()).and_then(|d| d.ConnectionStatus())
+            } else {
+                BluetoothDevice::FromIdAsync(&id).and_then(|o| o.get()).and_then(|d| d.ConnectionStatus())
+            }
+            .is_ok_and(|s| s == BluetoothConnectionStatus::Connected);
+            match out.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&name)) {
+                Some(d) => d.connected |= connected,
+                None => out.push(BtDevice { name, connected }),
+            }
+        }
+    }
+    out.sort_by(|a, b| b.connected.cmp(&a.connected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}

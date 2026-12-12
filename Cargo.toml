@@ -69,6 +69,8 @@ features = [
     "Devices_WiFi",
     "Devices_Radios",
     "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
     "Security_Credentials",
