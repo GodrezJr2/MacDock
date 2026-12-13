@@ -68,6 +68,37 @@ fn post(msg: u32) {
     }
 }
 
+/// The picker's thread is up and has its window. False before it starts and after it ends: the dock then shows
+/// the fan instead.
+pub fn running() -> bool {
+    HWND_PICK.load(Ordering::Relaxed) != 0
+}
+
+/// Held by the picker's thread for as long as its window exists. However the thread ends (a WM_QUIT, a failed
+/// GetMessage, or a panic in a build that unwinds), dropping it clears what the rest of the dock reads about the
+/// picker: HWND_PICK no longer names a window Windows has destroyed with the thread (and may hand to another
+/// window), and a picker that was up no longer counts as open (that would keep an auto-hiding dock up).
+struct Running(isize);
+
+impl Running {
+    fn new(hwnd: HWND) -> Self {
+        HWND_PICK.store(hwnd.0 as isize, Ordering::Relaxed);
+        Running(hwnd.0 as isize)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // only if the handle is still this thread's own
+        if HWND_PICK.compare_exchange(self.0, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            OPEN.store(false, Ordering::Relaxed);
+            // a panic may have left these locked mid-update: they are cleared either way
+            KEY.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+}
+
 /// Show this app's windows (replaces a picker already up).
 pub fn show(r: Request) {
     if HWND_PICK.load(Ordering::Relaxed) == 0 {
@@ -789,7 +820,7 @@ pub fn start() {
                 last: now, checked: now, dock: 0, surface: None, drawn: false, thumbs_at: None, keep: None,
             })
         });
-        HWND_PICK.store(hwnd.0 as isize, Ordering::Relaxed);
+        let _running = Running::new(hwnd); // until this thread ends, however it ends
         let open = || with(|p| !p.cells.is_empty()).unwrap_or(false);
         let mut msg = MSG::default();
         loop {
@@ -827,6 +858,28 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picker_thread_that_ends_leaves_no_stale_handle() {
+        // the thread fails while the picker is up (tests unwind; a release build aborts the whole dock instead)
+        let t = std::thread::spawn(|| {
+            let _running = Running::new(HWND(0x5150 as *mut _));
+            OPEN.store(true, Ordering::Relaxed);
+            *KEY.lock().unwrap() = "chrome".into();
+            assert!(running() && is_open() && open_for("chrome"));
+            panic!("expected: the picker thread failing, under test");
+        });
+        assert!(t.join().is_err());
+        assert!(!running() && !is_open() && !open_for("chrome"));
+
+        // an ordinary end clears it too, and an older thread's end leaves a newer thread's handle alone
+        let old = Running::new(HWND(0x10 as *mut _));
+        let new = Running::new(HWND(0x20 as *mut _));
+        drop(old);
+        assert_eq!(HWND_PICK.load(Ordering::Relaxed), 0x20);
+        drop(new);
+        assert!(!running());
+    }
 
     const MON: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1200 };
 

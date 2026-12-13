@@ -2273,7 +2273,8 @@ impl Dock {
             }
         }
         let it = &self.items[i];
-        let picker = self.cfg.window_preview != "fan";
+        // the picker, unless its thread is not running (then the fan, rather than nothing)
+        let picker = self.cfg.window_preview != "fan" && crate::picker::running();
         if if picker { crate::picker::open_for(&it.key) } else { crate::fan::open_for(&it.key) } {
             return;
         }
