@@ -27,7 +27,8 @@ Each release on GitHub uses its section from this file as its notes.
   an app that names a relaunch command is started with that, and everything else (Explorer, packaged apps) is
   started again. An app that only ever has one window just comes to the front.
 - An app's menu has Show All Windows (those on screen come forward, minimized ones come out of the icon),
-  Minimize All and Close All Windows when it has two or more.
+  Minimize All and Close All Windows when it has two or more. Close All Windows asks first when the app has three
+  or more windows.
 - Settings → Dock → "Click cycles through an app's windows" (`ClickCycles`, off by default): with it on,
   clicking the icon of the app in front goes to its next window when it has several, round and round, instead of
   minimizing them all (Minimize All is in the menu). An app with one window minimizes on a click either way.

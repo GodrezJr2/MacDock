@@ -128,6 +128,23 @@ fn ev(h: HWND, e: DockEv) {
     push(Ev::Dock(h, e));
 }
 
+/// Close All Windows asks first from this many windows on. The item is only there for an app with two or more,
+/// so asking at two would mean always asking, and two windows are quickly opened again; from three on, a slip onto
+/// the item would close a whole set of windows.
+const CONFIRM_CLOSE_ALL: usize = 3;
+
+fn close_all_asks(windows: usize) -> bool {
+    windows >= CONFIRM_CLOSE_ALL
+}
+
+/// "Close all 4 windows of Chrome?", OK / Cancel. Each window still gets a plain WM_CLOSE after an OK, so an app
+/// with unsaved work asks about it as usual.
+fn confirm_close_all(owner: HWND, app: &str, windows: usize) -> bool {
+    let q = crate::i18n::t("Close all {n} windows of {app}?").replace("{n}", &windows.to_string()).replace("{app}", app);
+    let q = shell::wide(&q);
+    unsafe { MessageBoxW(owner, PCWSTR(q.as_ptr()), w!("MacDock"), MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST) == IDOK }
+}
+
 /// An app's windows are up above its icon: the picker's previews, or the fan of cards.
 fn previews_open() -> bool {
     crate::picker::is_open() || crate::fan::is_open()
@@ -1683,6 +1700,7 @@ impl Dock {
             NewWindow,
             ShowAll,
             MinimizeAll,
+            CloseAll,
             Unpin,
             Keep,
             Explorer,
@@ -1755,7 +1773,7 @@ impl Dock {
                     if it.wins.len() >= 2 {
                         add(Entry::item("Show All Windows"), Some(Do::ShowAll));
                         add(Entry::item("Minimize All"), Some(Do::MinimizeAll));
-                        add(Entry::item("Close All Windows"), Some(Do::QuitApp));
+                        add(Entry::item("Close All Windows"), Some(Do::CloseAll));
                         add(Entry::Sep, None);
                     }
                     if !it.pinned() && !it.running() && self.cfg.recent.iter().any(|r| r["Key"] == it.key.as_str()) {
@@ -1852,6 +1870,15 @@ impl Dock {
             Do::QuitApp => {
                 for w in &self.items[i].wins {
                     shell::close(w.hwnd);
+                }
+            }
+            Do::CloseAll => {
+                let wins: Vec<HWND> = self.items[i].wins.iter().map(|w| w.hwnd).collect();
+                if close_all_asks(wins.len()) && !confirm_close_all(self.hwnd, &self.items[i].name, wins.len()) {
+                    return None;
+                }
+                for h in wins {
+                    shell::close(h);
                 }
             }
             Do::ChangeIcon => {
@@ -2948,6 +2975,19 @@ fn dot_dark_on(px: &[u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, was_dark: bo
 }
 
 
+
+#[cfg(test)]
+mod close_all_tests {
+    use super::close_all_asks;
+
+    #[test]
+    fn close_all_windows_asks_from_three_windows() {
+        // the item is only offered with two or more: two close straight away, three or more ask first
+        assert!(!close_all_asks(2));
+        assert!(close_all_asks(3));
+        assert!(close_all_asks(12));
+    }
+}
 
 #[cfg(test)]
 mod ring_tests {

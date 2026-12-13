@@ -326,6 +326,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Show All Windows" => "Tampilkan Semua Jendela",
         "Minimize All" => "Minimalkan Semua",
         "Close All Windows" => "Tutup Semua Jendela",
+        "Close all {n} windows of {app}?" => "Tutup semua {n} jendela {app}?",
         "Windows key opens Spotlight" => "Tombol Windows membuka Spotlight",
         // Wi-Fi
         "Wi-Fi is off" => "Wi-Fi mati",
@@ -522,6 +523,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Show All Windows" => "显示所有窗口",
         "Minimize All" => "全部最小化",
         "Close All Windows" => "关闭所有窗口",
+        "Close all {n} windows of {app}?" => "要关闭 {app} 的全部 {n} 个窗口吗？",
         "Windows key opens Spotlight" => "按 Windows 键打开聚焦搜索",
         "Reset Animations" => "重置动画",
         "Open config.json" => "打开 config.json",
@@ -855,7 +857,7 @@ mod tests {
         for s in [
             "Show an app's windows on hover", "Windows on hover", "Previews", "Fan", "A dot for each window",
             "Click cycles through an app's windows", "Show dock over full-screen apps", "Menu bar over full-screen apps",
-            "Show All Windows", "Minimize All", "Close All Windows",
+            "Show All Windows", "Minimize All", "Close All Windows", "Close all {n} windows of {app}?",
         ] {
             assert!(id(s).is_some(), "no Indonesian for {s:?}");
             assert!(zh(s).is_some(), "no Simplified Chinese for {s:?}");
