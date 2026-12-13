@@ -6,6 +6,26 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Dock → **Shape**: **Floating** (the default: a rounded plate above the bottom edge) or **Hanging**, a
+  black bar whose bottom is flush with the screen edge and whose top corners are rounded (`DockShape` in config.json).
+- Settings → Menu Bar: **Automatically hide the menu bar** slides the bar up until the pointer touches the top
+  edge (its reserved strip is given back, so maximized windows use the whole screen), and **Dark menu bar** draws a
+  solid dark strip with white content instead of letting the wallpaper show through. In config.json:
+  `MenuBarAutoHide` and `MenuBarDark` (on by default).
+- Settings → Dock: **Icon margins** tightens the space between the icons and the dock's edge, and **Corner radius**
+  makes the plate squarer (0–32 px; the default is a little less round than before, from 24 to 16).
+- Settings → Appearance: **Background darkness** lays a black overlay over the dock (0–100%), and **Flat dock
+  (no glass)** swaps the frosted, lens-bent plate for a solid background with no drop shadow and only a faint
+  hairline, for a flatter look. In config.json: `DockPadding` (0.2–1), `DockRadius` (0–32), `DockDarkness` (0–1)
+  and `DockFlat`.
+
+### Changed
+- English is now the default interface language; **Auto** in Settings still follows the Windows display language.
+- With **Automatically hide the dock**, the dock now stays visible whenever no window covers the strip it would
+  occupy (an empty desktop, or windows small enough to clear it), and slides away again when a window is maximized
+  or resized over it.
+
 ## [0.7.2] - 2026-12-12
 
 ### Changed

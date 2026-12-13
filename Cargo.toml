@@ -82,6 +82,11 @@ features = [
     "Win32_System_WinRT_Graphics_Capture",
 ]
 
+[profile.dev]
+# Dev builds get tried out too. At opt-level 0 the per-pixel loops (tiny-skia, the glass lens, the blurs) are
+# ~14x slower and a flyout repaint can stall the UI for seconds; opt-level 1 keeps builds quick and debuggable.
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true

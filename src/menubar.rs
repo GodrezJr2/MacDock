@@ -4,11 +4,11 @@
 //! behind it, reserved as an AppBar so maximized windows stop under it. Drawn only when something changes.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
@@ -36,6 +36,8 @@ const TIMER_TICK: usize = 1;
 const TIMER_DISPLAY: usize = 2;
 /// a new wallpaper has faded in: read the desktop again
 const TIMER_WALLPAPER: usize = 3;
+/// auto-hide: poll the pointer, slide the bar in and out
+const TIMER_EDGE: usize = 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const VK_CONTROL: u8 = 0x11;
@@ -445,10 +447,17 @@ pub struct MenuBar {
     tracking: bool,
     dirty: bool,
     pub auto_hide_dock: bool,
+    /// slide the bar up out of the way; the top edge reveals it
+    auto_hide: bool,
+    /// a dark background strip with white content (otherwise the wallpaper shows through)
+    dark: bool,
+    /// 0 = shown, 1 = slid fully up
+    hide: f64,
+    last_near: Instant,
 }
 
 impl MenuBar {
-    pub fn new(hwnd: HWND, tray: bool, ai: bool, battery_pct: bool) -> MenuBar {
+    pub fn new(hwnd: HWND, tray: bool, ai: bool, battery_pct: bool, auto_hide: bool, dark: bool) -> MenuBar {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         let b = power();
         let n = read_net();
@@ -459,6 +468,7 @@ impl MenuBar {
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
+            auto_hide, dark, hide: 0.0, last_near: Instant::now(),
         }
     }
 
@@ -466,6 +476,9 @@ impl MenuBar {
         self.load_frost();
         unsafe {
             SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+            if self.auto_hide {
+                SetTimer(self.hwnd, TIMER_EDGE, 60, None);
+            }
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
         self.place();
@@ -488,12 +501,13 @@ impl MenuBar {
     fn place(&mut self) {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         (self.screen_w, self.screen_h, self.dpi) = (sw, sh, dpi);
+        let y = -self.px(self.hide * H);
         unsafe {
-            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, self.px(sw), self.px(H), SWP_NOACTIVATE);
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, y, self.px(sw), self.px(H), SWP_NOACTIVATE);
         }
         self.surface = None;
         self.dirty = true;
-        if !self.hidden {
+        if !self.hidden && !self.auto_hide {
             self.reserve();
         }
     }
@@ -509,6 +523,10 @@ impl MenuBar {
     }
 
     fn reserve(&mut self) {
+        // auto-hide does not reserve a strip: maximized windows use the whole screen, as on macOS
+        if self.auto_hide {
+            return;
+        }
         let mut d = self.appbar_data();
         unsafe {
             if !self.appbar {
@@ -531,7 +549,7 @@ impl MenuBar {
     }
 
     pub fn ensure_reservation(&mut self) {
-        if !self.appbar {
+        if !self.appbar && !self.auto_hide {
             self.reserve();
         }
     }
@@ -705,6 +723,7 @@ impl MenuBar {
                 crate::flyout::forget_backdrop();
                 self.load_frost();
             }
+            BarEv::Timer(TIMER_EDGE) => self.auto_hide_tick(),
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
@@ -752,6 +771,64 @@ impl MenuBar {
         }
         self.dirty = true;
         self.render();
+    }
+
+    /// Settings changed the bar's look: auto-hide and/or a dark background, applied at once.
+    pub fn set_style(&mut self, auto_hide: bool, dark: bool) {
+        self.dark = dark;
+        if auto_hide != self.auto_hide {
+            self.auto_hide = auto_hide;
+            unsafe {
+                if auto_hide {
+                    // give the strip back so maximized windows use the whole screen, then reveal on hover
+                    self.unreserve();
+                    self.hide = 0.0;
+                    self.last_near = Instant::now();
+                    SetTimer(self.hwnd, TIMER_EDGE, 60, None);
+                } else {
+                    let _ = KillTimer(self.hwnd, TIMER_EDGE);
+                    self.hide = 0.0;
+                    if !self.hidden {
+                        self.reserve();
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+        self.render();
+    }
+
+    /// Auto-hide: poll the pointer and slide the bar in when it touches the top, back out when it leaves.
+    fn auto_hide_tick(&mut self) {
+        if !self.auto_hide || self.hidden {
+            return;
+        }
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        // shown: the whole bar keeps it up; hidden: only a few pixels at the very top reveal it.
+        // An open menu/flyout only holds it up while the bar is already showing (not when summoned from a key).
+        let zone = if self.hide < 0.5 { self.px(H) } else { self.px(3.0) };
+        let near = p.y <= zone || (self.open.is_some() && self.hide < 0.5);
+        if near {
+            self.last_near = Instant::now();
+        }
+        let show = near || self.last_near.elapsed() < Duration::from_millis(300);
+        let target = if show { 0.0 } else { 1.0 };
+        let d = target - self.hide;
+        if d.abs() > 0.002 {
+            self.hide += d * 0.4;
+            if (target - self.hide).abs() < 0.01 {
+                self.hide = target;
+            }
+            self.dirty = true;
+            // animate every frame, then poll slowly while settled
+            let ms = if (target - self.hide).abs() > 0.002 { 16 } else { 60 };
+            unsafe {
+                SetTimer(self.hwnd, TIMER_EDGE, ms, None);
+            }
+        }
     }
 
     /// The extra under this item has closed (or opened): keep its button lit while it is up.
@@ -1179,14 +1256,20 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
-        pm.fill(Color::from_rgba8(0, 0, 0, 1));
+        // With the dark style, a solid dark strip behind the content instead.
+        let dark_text = self.dark_text && !self.dark;
+        if self.dark {
+            pm.fill(Color::from_rgba8(24, 24, 26, 0xE6));
+        } else {
+            pm.fill(Color::from_rgba8(0, 0, 0, 1));
+        }
         let mut content = Pixmap::new(w, h).unwrap();
         for (i, s) in self.slots.iter().enumerate() {
             let lit = if self.open == Some(i) { 0x40 } else if self.hover == Some(i) { 0x30 } else { 0 };
             if lit > 0 {
                 if let Some(p) = gfx::rrect(s.x as f32 * dpi, 3.0 * dpi, s.w as f32 * dpi, (H as f32 - 6.0) * dpi, 5.0 * dpi) {
                     let mut paint = Paint::default();
-                    if self.dark_text {
+                    if dark_text {
                         paint.set_color_rgba8(0, 0, 0, lit / 2);
                     } else {
                         paint.set_color_rgba8(255, 255, 255, lit);
@@ -1246,7 +1329,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Clock => self.draw_text(&mut content, &self.clock, self.font(400), cx, mid),
             }
         }
-        if self.dark_text {
+        if dark_text {
             // bright wallpaper: the white glyphs turn black (coloured ones, like a charging battery, stay)
             for px in content.pixels_mut() {
                 let (r, g, b) = (px.red(), px.green(), px.blue());
@@ -1254,7 +1337,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                     *px = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, px.alpha()).unwrap();
                 }
             }
-        } else {
+        } else if !self.dark {
             // dark wallpaper: white content with a soft shadow, like macOS
             let mut shadow = content.clone();
             for px in shadow.pixels_mut() {
@@ -1264,11 +1347,12 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             pm.draw_pixmap(0, (0.5 * dpi).round() as i32, shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
         pm.draw_pixmap(0, 0, content.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let slide_y = -self.px(self.hide * H);
         if let Some(sf) = self.surface.as_mut() {
             // replace, not blend: the surface still holds the last frame
             let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
             sf.pixmap().draw_pixmap(0, 0, pm.as_ref(), &copy, Transform::identity(), None);
-            sf.present(self.hwnd, 0, 0);
+            sf.present(self.hwnd, 0, slide_y);
         }
     }
 

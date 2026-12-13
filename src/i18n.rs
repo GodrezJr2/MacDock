@@ -310,6 +310,16 @@ fn id(s: &str) -> Option<&'static str> {
         "days until Christmas" => "hari lagi menuju Natal",
         "1 day until Christmas" => "Besok Natal",
         "Merry Christmas!" => "Selamat Natal!",
+        // dock look
+        "Icon margins" => "Margin ikon",
+        "Corner radius" => "Radius sudut",
+        "Flat dock (no glass)" => "Dock datar (tanpa kaca)",
+        "Background darkness" => "Kegelapan latar",
+        "Automatically hide the menu bar" => "Sembunyikan menu bar otomatis",
+        "Dark menu bar" => "Menu bar gelap",
+        "Shape" => "Bentuk",
+        "Floating" => "Mengambang",
+        "Hanging" => "Menggantung",
         _ => return None,
     })
 }
@@ -762,6 +772,16 @@ fn zh(s: &str) -> Option<&'static str> {
         "September" => "9月",
         "October" => "10月",
         "November" => "11月",
+        // dock look
+        "Icon margins" => "图标边距",
+        "Corner radius" => "圆角半径",
+        "Flat dock (no glass)" => "扁平 Dock（无玻璃）",
+        "Background darkness" => "背景暗度",
+        "Automatically hide the menu bar" => "自动隐藏菜单栏",
+        "Dark menu bar" => "深色菜单栏",
+        "Shape" => "形状",
+        "Floating" => "悬浮",
+        "Hanging" => "悬挂",
         _ => return None,
     })
 }

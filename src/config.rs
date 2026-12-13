@@ -9,6 +9,10 @@ pub struct Config {
     pub magnify: f64,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
+    /// Slide the menu bar away; the pointer touching the top edge brings it back.
+    pub menu_bar_auto_hide: bool,
+    /// Draw a dark background behind the menu bar (white content), instead of the wallpaper showing through.
+    pub menu_bar_dark: bool,
     pub genie: bool,
     /// Put every app icon on a macOS-style squircle tile.
     pub icon_tiles: bool,
@@ -77,7 +81,17 @@ pub struct Config {
     pub dock_tint_color: String,
     /// How strong the tint is, 0 to 1.
     pub dock_tint_strength: f64,
-    /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
+    /// Scale of the padding between the icons and the plate's edge (1.0 = default, smaller = tighter).
+    pub dock_padding: f64,
+    /// A black overlay over the dock's plate: 0 = none, 1 = black.
+    pub dock_darkness: f64,
+    /// Flat dock: a solid background instead of the frosted glass, with no drop shadow.
+    pub dock_flat: bool,
+    /// The plate's corner radius in DIPs (smaller = squarer).
+    pub dock_radius: f64,
+    /// Dock shape: "floating" (a plate above the bottom edge) or "hanging" (a black bar flush to the screen bottom).
+    pub dock_shape: String,
+    /// Interface language: "en" (the default), "auto" (follow Windows), "id" or "zh-CN".
     pub language: String,
     pub interface_font: String,
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
@@ -92,6 +106,8 @@ pub const MAGNIFY: (f64, f64) = (1.0, 3.0);
 pub const GENIE_MS: (f64, f64) = (150.0, 1500.0);
 pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
+pub const DOCK_PADDING: (f64, f64) = (0.2, 1.0);
+pub const DOCK_RADIUS: (f64, f64) = (0.0, 32.0);
 
 impl Config {
     /// Per-frame smoothing factor for a rate (1/s) scaled by a speed setting; 1 = jump there now.
@@ -217,6 +233,8 @@ impl Default for Config {
             magnify: 1.75,
             hide_taskbar: true,
             menu_bar: true,
+            menu_bar_auto_hide: false,
+            menu_bar_dark: true,
             genie: true,
             icon_tiles: true,
             auto_hide: false,
@@ -250,7 +268,12 @@ impl Default for Config {
             dock_tint: "none".into(),
             dock_tint_color: "blue".into(),
             dock_tint_strength: 0.35,
-            language: "auto".into(),
+            dock_padding: 1.0,
+            dock_darkness: 0.0,
+            dock_flat: false,
+            dock_radius: 16.0,
+            dock_shape: "floating".into(),
+            language: "en".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
             extra: Map::new(),
@@ -289,6 +312,8 @@ impl Config {
         };
         b("HideTaskbar", &mut c.hide_taskbar);
         b("MenuBar", &mut c.menu_bar);
+        b("MenuBarAutoHide", &mut c.menu_bar_auto_hide);
+        b("MenuBarDark", &mut c.menu_bar_dark);
         b("Genie", &mut c.genie);
         b("IconTiles", &mut c.icon_tiles);
         b("AutoHide", &mut c.auto_hide);
@@ -313,6 +338,7 @@ impl Config {
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
         b("LaunchBounce", &mut c.launch_bounce);
+        b("DockFlat", &mut c.dock_flat);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -328,6 +354,9 @@ impl Config {
         f("AutoHideDelay", &mut c.hide_delay_ms, HIDE_DELAY_MS.0, HIDE_DELAY_MS.1);
         f("AutoHideSpeed", &mut c.hide_speed, SPEED.0, SPEED.1);
         f("DockTintStrength", &mut c.dock_tint_strength, 0.0, 1.0);
+        f("DockPadding", &mut c.dock_padding, DOCK_PADDING.0, DOCK_PADDING.1);
+        f("DockDarkness", &mut c.dock_darkness, 0.0, 1.0);
+        f("DockRadius", &mut c.dock_radius, DOCK_RADIUS.0, DOCK_RADIUS.1);
         if let Some(Value::String(face)) = v.remove("InterfaceFont") {
             c.interface_font = face;
         }
@@ -349,6 +378,11 @@ impl Config {
         if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
             if ["apps", "classic"].contains(&l.as_str()) {
                 c.launchpad_style = l;
+            }
+        }
+        if let Some(s) = v.remove("DockShape").and_then(|x| x.as_str().map(String::from)) {
+            if ["floating", "hanging"].contains(&s.as_str()) {
+                c.dock_shape = s;
             }
         }
         if let Some(Value::Array(r)) = v.remove("Recent") {
@@ -393,6 +427,8 @@ impl Config {
             "Magnify": self.magnify,
             "HideTaskbar": self.hide_taskbar,
             "MenuBar": self.menu_bar,
+            "MenuBarAutoHide": self.menu_bar_auto_hide,
+            "MenuBarDark": self.menu_bar_dark,
             "Genie": self.genie,
             "IconTiles": self.icon_tiles,
             "AutoHide": self.auto_hide,
@@ -426,6 +462,11 @@ impl Config {
             "DockTint": self.dock_tint,
             "DockTintColor": self.dock_tint_color,
             "DockTintStrength": self.dock_tint_strength,
+            "DockPadding": self.dock_padding,
+            "DockDarkness": self.dock_darkness,
+            "DockFlat": self.dock_flat,
+            "DockRadius": self.dock_radius,
+            "DockShape": self.dock_shape,
             "Language": self.language,
             "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,

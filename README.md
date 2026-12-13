@@ -204,6 +204,8 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `IconTiles` | `true` | Put every icon on a squircle tile |
 | `Badges` | `true` | Red unread badges |
 | `MenuBar` | `true` | Show the menu bar |
+| `MenuBarAutoHide` | `false` | Slide the menu bar away until the pointer touches the top edge |
+| `MenuBarDark` | `true` | A solid dark background behind the menu bar (white content) |
 | `TrayIcons` | `true` | Host notification-area icons behind the `^` item |
 | `HideTaskbar` | `true` | Hide the Windows taskbar while MacDock runs |
 | `DesktopWidgets` | `true` | Clock, date, battery and system widgets on the desktop |
@@ -216,6 +218,11 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
 | `ClaudeUsageOAuth` | `false` | Read Claude's real 5-hour / weekly limits from `api.anthropic.com/api/oauth/usage` with the login in `~/.claude/.credentials.json` |
 | `ClaudeLimit5h` | `null` | Tokens per 5-hour Claude block that count as 100% (input + cache writes + output) |
+| `DockPadding` | `1.0` | Scale of the padding between the icons and the dock's edge, 0.2–1 (lower = tighter) |
+| `DockShape` | `"floating"` | `"floating"` (a plate above the edge) or `"hanging"` (a black bar flush to the screen bottom) |
+| `DockRadius` | `16` | Dock corner radius in pixels, 0–32 (lower = squarer) |
+| `DockDarkness` | `0.0` | Black overlay over the dock's background, 0–1 |
+| `DockFlat` | `false` | Flat solid dock background instead of the frosted glass (no drop shadow) |
 
 A crash writes `%APPDATA%\MacDock\panic.log` and still puts the taskbar back.
 

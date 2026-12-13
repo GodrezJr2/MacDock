@@ -12,7 +12,7 @@ use tiny_skia::{
     Point, Rect, SpreadMode, Stroke, Transform,
 };
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use crate::display::Display;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -29,7 +29,6 @@ use crate::{push, taskbar, tile, Ev};
 // macOS: the glass above and below a tile is ~35% of the tile (tiles fill ~88% of their box)
 const PAD: f64 = 13.0;
 const BOTTOM_GAP: f64 = 6.0;
-const RADIUS: f64 = 24.0;
 const PAD_X: f64 = 8.0;
 const CB_APPBAR: u32 = WM_APP + 1;
 const TIMER_REFRESH: usize = 1;
@@ -427,6 +426,8 @@ pub struct Dock {
     hide: f64,
     peek_until: Instant,
     last_near: Instant,
+    /// auto-hide: a visible app window covers the strip the dock would occupy when shown, so stay hidden
+    occluded: bool,
     // press / drag
     pressed: Option<String>,
     press_pt: (f64, f64),
@@ -454,6 +455,59 @@ pub struct Dock {
     trash_icon: Option<Rc<Pixmap>>,
 }
 
+/// True when a visible app window (not the desktop, the taskbar or one of ours) overlaps `probe`.
+fn window_covers(probe: RECT) -> bool {
+    struct Ctx {
+        probe: RECT,
+        me: u32,
+        covered: bool,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let c = &mut *(l.0 as *mut Ctx);
+        let mut cls = [0u16; 32];
+        let n = GetClassNameW(h, &mut cls) as usize;
+        let cls = String::from_utf16_lossy(&cls[..n]);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow") {
+            return true.into();
+        }
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return true.into();
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(h, Some(&mut pid as *mut u32));
+        if pid == c.me {
+            return true.into();
+        }
+        if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+            return true.into();
+        }
+        let mut cloaked = 0u32;
+        let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            h,
+            windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            4,
+        );
+        if cloaked != 0 {
+            return true.into();
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return true.into();
+        }
+        if r.right.min(c.probe.right) - r.left.max(c.probe.left) > 0 && r.bottom.min(c.probe.bottom) - r.top.max(c.probe.top) > 0 {
+            c.covered = true;
+            return false.into();
+        }
+        true.into()
+    }
+    let mut c = Ctx { probe, me: std::process::id(), covered: false };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut c as *mut _ as isize));
+    }
+    c.covered
+}
+
 impl Dock {
     fn b(&self) -> f64 {
         self.cfg.icon_size.min(self.fit_b)
@@ -461,8 +515,62 @@ impl Dock {
     fn gap(&self) -> f64 {
         (self.b() * 0.14).round()
     }
+    /// Space between the icons and the plate's top/bottom edge (tighter with `DockPadding` below 1).
+    fn pad(&self) -> f64 {
+        PAD * self.cfg.dock_padding
+    }
+    /// Space between the icons and the plate's left/right edge.
+    fn pad_x(&self) -> f64 {
+        PAD_X * self.cfg.dock_padding
+    }
+    /// The plate's corner radius in DIPs (smaller = squarer).
+    fn radius(&self) -> f64 {
+        self.cfg.dock_radius.clamp(0.0, 32.0)
+    }
     fn plate_h(&self) -> f64 {
-        self.b() + PAD * 2.0
+        self.b() + self.pad() * 2.0
+    }
+    /// The dock hangs from the screen's bottom edge (a black bar with square bottom corners).
+    fn hanging(&self) -> bool {
+        self.cfg.dock_shape == "hanging"
+    }
+    /// Space between the plate and the screen's bottom edge: none when the dock hangs from it.
+    fn bottom_gap(&self) -> f64 {
+        if self.hanging() { 0.0 } else { BOTTOM_GAP }
+    }
+    /// True when a visible app window overlaps the strip the dock would occupy when shown.
+    fn plate_covered(&self) -> bool {
+        if !self.cfg.auto_hide {
+            return false;
+        }
+        let dpi = self.dpi;
+        let plate_w = (self.width(|_| 1.0) + self.pad_x() * 2.0) * dpi;
+        if plate_w < 1.0 {
+            return false;
+        }
+        let plate_h = self.plate_h() * dpi;
+        let screen_w = (self.display.rect.right - self.display.rect.left) as f64;
+        let left = self.display.rect.left as f64 + (screen_w - plate_w) / 2.0;
+        let bottom = self.display.rect.bottom as f64 - self.bottom_gap() * dpi;
+        let probe = RECT {
+            left: left.round() as i32,
+            top: (bottom - plate_h).round() as i32,
+            right: (left + plate_w).round() as i32,
+            bottom: bottom.round() as i32,
+        };
+        window_covers(probe)
+    }
+    /// Auto-hide: show while the desktop is free at the dock's strip, hide once a window covers it.
+    pub fn check_occlusion(&mut self) {
+        if !self.cfg.auto_hide {
+            self.occluded = false;
+            return;
+        }
+        let covered = self.plate_covered();
+        if covered != self.occluded {
+            self.occluded = covered;
+            self.wake();
+        }
     }
     fn win_x(&self) -> f64 {
         self.display.rect.left as f64 / self.dpi + (self.screen_w - self.win_w) / 2.0
@@ -484,7 +592,7 @@ impl Dock {
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
             plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
             sig: String::new(), refreshes: 0, appbar: false, reserved: None,
-            hide: 0.0, peek_until: now, last_near: now,
+            hide: 0.0, peek_until: now, last_near: now, occluded: false,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
             seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
@@ -548,7 +656,7 @@ impl Dock {
 
     /// Reserve the strip at the bottom so maximized windows stop above the dock.
     fn reserve(&mut self) {
-        let t = ((self.plate_h() + BOTTOM_GAP * 2.0) * self.dpi).round() as i32;
+        let t = ((self.plate_h() + self.bottom_gap() * 2.0) * self.dpi).round() as i32;
         let mut d = self.appbar_data();
         unsafe {
             if !self.appbar {
@@ -646,6 +754,34 @@ impl Dock {
             self.drawn.clear();
             self.wake();
         }
+        if old.dock_padding != self.cfg.dock_padding {
+            // the plate's padding changes its height and the room for icons: refit, then re-reserve its strip
+            self.fit_icons();
+            if !self.cfg.auto_hide {
+                self.reserve();
+            }
+            self.fit_window();
+        }
+        if old.dock_flat != self.cfg.dock_flat {
+            // a flat dock draws no live glass: stop the capture so it does not keep running under the solid plate
+            if let Some(b) = self.backdrop.as_mut() {
+                b.clear();
+            }
+            self.behind = None;
+        }
+        if old.dock_shape != self.cfg.dock_shape {
+            // hanging is a black plate flush to the screen edge and needs no live glass; refit the window/strip
+            if let Some(b) = self.backdrop.as_mut() {
+                b.clear();
+            }
+            self.behind = None;
+            self.backdrop_gen += 1;
+            self.fit_icons();
+            if !self.cfg.auto_hide {
+                self.reserve();
+            }
+            self.fit_window();
+        }
         if old.auto_hide != self.cfg.auto_hide {
             let on = self.cfg.auto_hide;
             self.apply_auto_hide(on);
@@ -682,6 +818,7 @@ impl Dock {
         }
         self.drawn.clear();
         self.wake();
+        self.check_occlusion();
     }
 
     pub fn set_auto_hide(&mut self, on: bool) {
@@ -725,7 +862,7 @@ impl Dock {
     }
 
     fn slide(&self) -> f64 {
-        self.hide * (self.plate_h() + BOTTOM_GAP + 3.0)
+        self.hide * (self.plate_h() + self.bottom_gap() + 3.0)
     }
 
     // -------------------------------------------------------------- display changes
@@ -1117,6 +1254,7 @@ impl Dock {
         if self.items.iter().any(|i| i.launching) {
             self.wake();
         }
+        self.check_occlusion();
     }
 
     /// Like macOS: the dock grows to the screen edges, then its icons shrink so everything still fits.
@@ -1125,7 +1263,7 @@ impl Dock {
         if n == 0.0 {
             return;
         }
-        let b = (self.screen_w - 2.0 * 16.0 - PAD_X * 2.0 - 1.0) / (n * 1.14);
+        let b = (self.screen_w - 2.0 * 16.0 - self.pad_x() * 2.0 - 1.0) / (n * 1.14);
         let next = if b >= self.cfg.icon_size { f64::MAX } else { b.floor() };
         if next != self.fit_b {
             self.fit_b = next;
@@ -1143,8 +1281,8 @@ impl Dock {
         let (b, gap) = (self.b(), self.gap());
         self.win_w = self
             .screen_w
-            .min(self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + PAD_X * 2.0 + 2.0 * gap + 320.0);
-        self.win_h = BOTTOM_GAP + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
+            .min(self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + self.pad_x() * 2.0 + 2.0 * gap + 320.0);
+        self.win_h = self.bottom_gap() + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
     }
 
     // -------------------------------------------------------------- badges
@@ -1283,7 +1421,7 @@ impl Dock {
             }
         }
         self.drag_x = mx;
-        self.drag_out = my < self.win_h - BOTTOM_GAP - self.plate_h() - 60.0;
+        self.drag_out = my < self.win_h - self.bottom_gap() - self.plate_h() - 60.0;
         // reorder as the dragged icon passes a neighbour's centre
         for oi in 0..self.items.len() {
             let other = &self.items[oi];
@@ -1368,11 +1506,11 @@ impl Dock {
     pub fn icon_rect_for(&mut self, hwnd: HWND) -> (f64, f64, f64, f64) {
         self.peek(1.4); // a hidden dock slides up to catch the window
         let b = self.b();
-        let plate_bottom = self.win_h - BOTTOM_GAP;
+        let plate_bottom = self.win_h - self.bottom_gap();
         let (wx, wy) = (self.win_x(), self.win_y());
         match self.items.iter().find(|i| !i.leaving && i.wins.iter().any(|w| w.hwnd == hwnd)) {
-            Some(it) => (wx + it.x, wy + plate_bottom - PAD - it.size, it.size, it.size),
-            None => (wx + self.win_w / 2.0 - b / 2.0, wy + plate_bottom - PAD - b, b, b),
+            Some(it) => (wx + it.x, wy + plate_bottom - self.pad() - it.size, it.size, it.size),
+            None => (wx + self.win_w / 2.0 - b / 2.0, wy + plate_bottom - self.pad() - b, b, b),
         }
     }
 
@@ -1407,8 +1545,8 @@ impl Dock {
     fn context_menu(&mut self) -> Option<Act> {
         crate::fan::hide();
         let (mx, my) = self.cursor();
-        let on_plate = my >= self.win_h - BOTTOM_GAP - self.plate_h() - 4.0;
-        let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - BOTTOM_GAP - PAD - self.items[i].size - 4.0));
+        let on_plate = my >= self.win_h - self.bottom_gap() - self.plate_h() - 4.0;
+        let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - self.bottom_gap() - self.pad() - self.items[i].size - 4.0));
         let dpi = self.dpi;
         let mut p = POINT::default();
         unsafe {
@@ -1514,7 +1652,7 @@ impl Dock {
                 }
                 // centred above the icon, its bottom a little over the icon's top
                 let slide = self.slide();
-                let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + slide - 6.0;
+                let top = self.win_y() + self.win_h - self.bottom_gap() - self.pad() - it.size + slide - 6.0;
                 anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * dpi).round() as i32, (top * dpi).round() as i32);
             }
         }
@@ -1709,7 +1847,7 @@ impl Dock {
         entries.push(Entry::Sep);
         entries.push(Entry::item("Open in Explorer"));
         let it = &self.items[i];
-        let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
+        let top = self.win_y() + self.win_h - self.bottom_gap() - self.pad() - it.size + self.slide() - 6.0;
         let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
@@ -1731,7 +1869,7 @@ impl Dock {
         entries.push(Entry::Sep);
         entries.push(Entry::item("Bluetooth & devices…"));
         let it = &self.items[i];
-        let top = self.win_y() + self.win_h - BOTTOM_GAP - PAD - it.size + self.slide() - 6.0;
+        let top = self.win_y() + self.win_h - self.bottom_gap() - self.pad() - it.size + self.slide() - 6.0;
         let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
@@ -1773,13 +1911,13 @@ impl Dock {
 
         let (b, gap, plate_h, mag) = (self.b(), self.gap(), self.plate_h(), self.cfg.magnify);
         let (mx, my) = self.cursor();
-        let plate_bottom = self.win_h - BOTTOM_GAP;
+        let plate_bottom = self.win_h - self.bottom_gap();
         let plate_top = plate_bottom - plate_h;
         let tallest = self.items.iter().map(|i| i.size).fold(b, f64::max);
         let mut hovering = self.hide < 0.5
             && mx >= self.plate_left
             && mx <= self.plate_left + self.plate_w
-            && my >= plate_bottom - PAD - tallest - 6.0
+            && my >= plate_bottom - self.pad() - tallest - 6.0
             && my <= self.win_h + 2.0;
         if self.dragging {
             hovering = my >= plate_top - 70.0;
@@ -1787,7 +1925,7 @@ impl Dock {
 
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
         if self.cfg.auto_hide {
-            if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open() {
+            if hovering || self.dragging || self.pressed.is_some() || self.at_bottom_edge() || crate::fan::is_open() || !self.occluded {
                 self.last_near = now;
             }
             // linger a moment after the pointer leaves, like macOS
@@ -1798,8 +1936,8 @@ impl Dock {
         }
 
         // magnification targets come from the resting layout so they don't feed back on themselves
-        let rest_w = self.width(|_| 1.0) + PAD_X * 2.0;
-        let mut x = (self.win_w - rest_w) / 2.0 + PAD_X;
+        let rest_w = self.width(|_| 1.0) + self.pad_x() * 2.0;
+        let mut x = (self.win_w - rest_w) / 2.0 + self.pad_x();
         let r = b * 2.9;
         let (k, kp) = (self.cfg.ease(dt, 17.0, self.cfg.magnify_speed), self.cfg.ease(dt, 9.0, 1.0));
         let mut settled = !self.dragging && self.pressed.is_none();
@@ -1832,13 +1970,13 @@ impl Dock {
         self.items.retain(|i| !(i.leaving && i.presence < 0.02));
 
         let content_w = self.width(|i| i.scale);
-        self.plate_w = content_w + PAD_X * 2.0;
+        self.plate_w = content_w + self.pad_x() * 2.0;
         self.plate_left = (self.win_w - self.plate_w) / 2.0;
 
         // place icons left to right
         self.hovered = None;
         self.seps.clear();
-        let mut x = self.plate_left + PAD_X;
+        let mut x = self.plate_left + self.pad_x();
         for (idx, it) in self.items.iter_mut().enumerate() {
             if it.sep_before {
                 self.seps.push(x + gap * 0.5);
@@ -1885,7 +2023,7 @@ impl Dock {
                     let g = gap / 2.0;
                     (
                         ((wx + it.x - g) * d).round() as i32,
-                        ((wy + plate_bottom - PAD - it.size - 8.0) * d).round() as i32,
+                        ((wy + plate_bottom - self.pad() - it.size - 8.0) * d).round() as i32,
                         ((wx + it.x + it.size + g) * d).round() as i32,
                         ((wy + self.win_h) * d).round() as i32,
                         if it.trash { Zone::Trash } else { Zone::Open },
@@ -1897,7 +2035,7 @@ impl Dock {
 
         self.fan_tick(plate_bottom);
         if self.cfg.festive() && self.cfg.snow {
-            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
+            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: self.radius() as f32 };
             let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
             if near && self.hide < 0.5 && !self.dragging && self.pressed.is_none() {
                 self.snow.brush(mx as f32, my as f32, p);
@@ -1964,7 +2102,7 @@ impl Dock {
             return;
         }
         let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y() + self.slide());
-        let top = plate_bottom - PAD - it.size;
+        let top = plate_bottom - self.pad() - it.size;
         let anchor = windows::Win32::Foundation::RECT {
             left: ((wx + it.x) * d).round() as i32,
             top: ((wy + top) * d).round() as i32,
@@ -2063,22 +2201,28 @@ impl Dock {
         // only what is behind the plate changed: keep the icon layer, redraw just the glass under it
         let mut only_backdrop = self.over.is_some() && key.len() == self.drawn.len() && key[..key.len() - 1] == self.drawn[..key.len() - 1];
         self.drawn = key;
+        let radius = self.radius() as f32;
+        let pad = self.pad();
+        let flat = self.cfg.dock_flat;
+        let hanging = self.hanging();
+        let darkness = self.cfg.dock_darkness.clamp(0.0, 1.0);
         let Some(surface) = self.surface.as_mut() else { return };
         let mut pm = surface.pixmap();
         pm.fill(Color::TRANSPARENT);
 
         let base = Transform::from_scale(dpi as f32, dpi as f32).pre_translate(0.0, slide as f32);
         let (pl, pt, pwid, phgt) = (self.plate_left as f32, plate_top as f32, self.plate_w as f32, (plate_bottom - plate_top) as f32);
-        let plate = gfx::rrect(pl, pt, pwid, phgt, RADIUS as f32);
+        // a floating plate rounds all four corners; a hanging bar rounds only the top and sits flush at the bottom
+        let plate = if hanging { gfx::rrect_top(pl, pt, pwid, phgt, radius) } else { gfx::rrect(pl, pt, pwid, phgt, radius) };
         // colours are (b, g, r, a): the surface is BGRA
         let white = |a: u8| Color::from_rgba8(255, 255, 255, a);
 
         if let Some(plate) = &plate {
             // soft drop shadow: stacked, growing, faint pills (cheap stand-in for a blur, redrawn every frame).
-            // Only the ring outside the plate is filled: the glass covers the rest.
-            for i in 1..=6 {
+            // Only the ring outside the plate is filled: the glass covers the rest. A flat dock has no shadow.
+            for i in 1..=if flat || hanging { 0 } else { 6 } {
                 let g = i as f32 * 1.0;
-                let ring = gfx::rrect(pl - g, pt - g + 1.5, pwid + g * 2.0, phgt + g * 2.0, RADIUS as f32 + g).map(|outer| {
+                let ring = gfx::rrect(pl - g, pt - g + 1.5, pwid + g * 2.0, phgt + g * 2.0, radius + g).map(|outer| {
                     let mut pb = PathBuilder::new();
                     pb.push_path(&outer);
                     pb.push_path(plate);
@@ -2091,6 +2235,20 @@ impl Dock {
                     pm.fill_path(&p, &paint, FillRule::EvenOdd, base, None);
                 }
             }
+            if hanging {
+                // hanging dock: a black bar flush to the screen's bottom edge
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(Color::from_rgba8(10, 10, 12, 0xF7));
+                pm.fill_path(plate, &paint, FillRule::Winding, base, None);
+            } else if flat {
+                // flat dock: a solid background in the system's dark/light shade, no glass and no refraction
+                let (r, g, b) = if self.system_dark { (30u8, 30u8, 32u8) } else { (245u8, 245u8, 247u8) };
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(Color::from_rgba8(b, g, r, 0xF2));
+                pm.fill_path(plate, &paint, FillRule::Winding, base, None);
+            } else {
             // what is behind the plate, in screen px: the wallpaper, then every app window there, live
             let region = windows::Win32::Foundation::RECT {
                 left: (win_x * dpi).floor() as i32,
@@ -2134,12 +2292,12 @@ impl Dock {
             let d = dpi as f32;
             let gkey = [
                 (pl * d * 16.0) as u32, ((pt + slide as f32) * d * 16.0) as u32, (pwid * d * 16.0) as u32, (phgt * d * 16.0) as u32,
-                ((win_x * dpi * 16.0) as u32) ^ ((win_y * dpi * 16.0) as u32).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
+                ((win_x * dpi * 16.0) as u32) ^ ((win_y * dpi * 16.0) as u32).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32) ^ ((radius * d * 16.0) as u32),
             ];
             if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
                 self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
                     gfx::liquid_glass(
-                        g, pl * d, (pt + slide as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
+                        g, pl * d, (pt + slide as f32) * d, pwid * d, phgt * d, radius * d, 16.0 * d,
                         ((win_x * dpi) as f32, (win_y * dpi) as f32), (region.left as f32, region.top as f32),
                     )
                 }).map(|(mut p, x, y)| {
@@ -2161,11 +2319,23 @@ impl Dock {
                 );
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
-            // the tint the user picked (Settings → Dock → Glass tint); none by default: clear glass as in 0.7.0
-            if let Some((r, g, b, a)) = self.cfg.dock_tint_rgba(self.system_dark) {
+            }
+            // the tint the user picked (Settings → Dock → Glass tint); none by default: clear glass as in 0.7.0.
+            // A hanging dock is always black, so the glass tint does not apply to it.
+            if !hanging {
+                if let Some((r, g, b, a)) = self.cfg.dock_tint_rgba(self.system_dark) {
+                    let mut paint = Paint::default();
+                    paint.anti_alias = true;
+                    paint.set_color(Color::from_rgba8(b, g, r, a)); // the surface is BGRA
+                    pm.fill_path(plate, &paint, FillRule::Winding, base, None);
+                }
+            }
+            // Background darkness: a black overlay over whichever base the dock uses.
+            if darkness > 0.001 {
+                let a = (darkness * 255.0).round() as u8;
                 let mut paint = Paint::default();
                 paint.anti_alias = true;
-                paint.set_color(Color::from_rgba8(b, g, r, a)); // the surface is BGRA
+                paint.set_color(Color::from_rgba8(0, 0, 0, a));
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
         }
@@ -2192,30 +2362,36 @@ impl Dock {
         over.fill(Color::TRANSPARENT);
         let mut pm = over.as_mut();
         if plate.is_some() {
-            let mut paint = Paint::default();
-            paint.anti_alias = true;
-            let grad = |a: u8, b: u8| LinearGradient::new(
-                Point::from_xy(0.0, pt), Point::from_xy(0.0, pt + phgt),
-                vec![GradientStop::new(0.0, white(a)), GradientStop::new(1.0, white(b))],
-                SpreadMode::Pad, Transform::identity(),
-            );
-            // macOS edge: a faint dark outline for separation, and a thin light rim just inside it,
-            // brightest along the top like light catching glass
-            let hair = Stroke { width: 1.0 / dpi as f32, ..Default::default() };
-            if let Some(edge) = gfx::rrect(pl, pt, pwid, phgt, RADIUS as f32) {
-                let mut dark = Paint::default();
-                dark.anti_alias = true;
-                dark.set_color(Color::from_rgba8(0, 0, 0, 0x38));
-                pm.stroke_path(&edge, &dark, &hair, base, None);
-            }
-            let inset = 1.0 / dpi as f32;
-            if let (Some(g), Some(rim)) = (grad(0x66, 0x14), gfx::rrect(pl + inset, pt + inset, pwid - inset * 2.0, phgt - inset * 2.0, RADIUS as f32 - inset)) {
-                paint.shader = g;
-                pm.stroke_path(&rim, &paint, &hair, base, None);
+            // a hanging bar is flush to the screen edge and needs no rim; the floating glass keeps its macOS edge
+            if !hanging {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                let grad = |a: u8, b: u8| LinearGradient::new(
+                    Point::from_xy(0.0, pt), Point::from_xy(0.0, pt + phgt),
+                    vec![GradientStop::new(0.0, white(a)), GradientStop::new(1.0, white(b))],
+                    SpreadMode::Pad, Transform::identity(),
+                );
+                // macOS edge: a faint dark outline for separation, and a thin light rim just inside it,
+                // brightest along the top like light catching glass
+                let hair = Stroke { width: 1.0 / dpi as f32, ..Default::default() };
+                if let Some(edge) = gfx::rrect(pl, pt, pwid, phgt, radius) {
+                    let mut dark = Paint::default();
+                    dark.anti_alias = true;
+                    // a flat dock keeps only a faint hairline; the glass gets the macOS dark outline
+                    dark.set_color(Color::from_rgba8(0, 0, 0, if flat { 0x22 } else { 0x38 }));
+                    pm.stroke_path(&edge, &dark, &hair, base, None);
+                }
+                if !flat {
+                    let inset = 1.0 / dpi as f32;
+                    if let (Some(g), Some(rim)) = (grad(0x66, 0x14), gfx::rrect(pl + inset, pt + inset, pwid - inset * 2.0, phgt - inset * 2.0, radius - inset)) {
+                        paint.shader = g;
+                        pm.stroke_path(&rim, &paint, &hair, base, None);
+                    }
+                }
             }
             if self.cfg.festive() && self.cfg.snow {
                 // Christmas: snow lying along the top of the dock (the pointer brushes it off)
-                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: RADIUS as f32 }, !self.system_dark);
+                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius }, !self.system_dark);
             }
         }
         for &sx in &self.seps {
@@ -2257,7 +2433,7 @@ impl Dock {
                 }
             };
             let ix = if is_pressed && self.dragging { self.drag_x - it.size / 2.0 } else { it.x };
-            let iy = plate_bottom - PAD - it.size - bounce;
+            let iy = plate_bottom - pad - it.size - bounce;
             let opacity = if is_pressed {
                 if self.dragging { if self.drag_out { 0.45 } else { 0.9 } } else { 0.6 }
             } else {
@@ -2327,7 +2503,7 @@ impl Dock {
             let it = &self.items[i];
             let (lw, lh) = (txt.width() as f64 / dpi + 22.0, txt.height() as f64 / dpi + 10.0);
             let lx = (it.x + it.size * it.wide / 2.0 - lw / 2.0).clamp(4.0, (self.win_w - lw - 4.0).max(4.0));
-            self.label_at = (lx, plate_bottom - PAD - it.size - lh - 10.0, lw, lh);
+            self.label_at = (lx, plate_bottom - pad - it.size - lh - 10.0, lw, lh);
         }
         if self.label_alpha > 0.01 {
             if let Some((_, txt)) = &self.label {
@@ -2410,8 +2586,14 @@ impl Dock {
                 shell::activate(h);
             }
             DockEv::Edge => {
-                if !self.hidden && ((self.hide > 0.0 && self.at_bottom_edge()) || (self.hide < 1.0 && !self.awake)) {
-                    self.wake();
+                if !self.hidden {
+                    // mid-slide, or hidden and the pointer touches the bottom edge: animate now
+                    if self.hide > 0.0 && (self.at_bottom_edge() || self.hide < 1.0) {
+                        self.wake();
+                    } else if self.occluded && self.hide < 1.0 && !self.awake {
+                        // a window covers the strip: re-evaluate so it can slide away after the linger
+                        self.wake();
+                    }
                 }
             }
             DockEv::Wallpaper => {

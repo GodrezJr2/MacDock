@@ -3,6 +3,8 @@
 //! that sleeps in GetMessage once nothing moves.
 
 #![windows_subsystem = "windows"]
+// The config's `json!` object in config::to_value is large enough to need more than the default depth.
+#![recursion_limit = "256"]
 
 mod backdrop;
 mod badges;
@@ -422,6 +424,11 @@ impl App {
                             ai_usage::start(c.claude_limit_5h, c.claude_usage_oauth, || {});
                         }
                     }
+                    Key::MenuBarAutoHide | Key::MenuBarDark => {
+                        if let Some(b) = self.bar.as_mut() {
+                            b.set_style(c.menu_bar_auto_hide, c.menu_bar_dark);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -530,10 +537,18 @@ impl App {
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
                 }
+                self.dock.check_occlusion();
+                for d in &mut self.secondary {
+                    d.check_occlusion();
+                }
             }
             Ev::MoveSizeEnd(h) => {
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
+                }
+                self.dock.check_occlusion();
+                for d in &mut self.secondary {
+                    d.check_occlusion();
                 }
             }
             Ev::MinimizeStart(h) => {
@@ -826,7 +841,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     let hwnd = dock::create_window();
     dropfiles::register(hwnd);
     let genie = cfg.genie.then(genie::Genie::new);
-    let bar = cfg.menu_bar.then(|| menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent));
+    let bar = cfg.menu_bar.then(|| menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent, cfg.menu_bar_auto_hide, cfg.menu_bar_dark));
     if cfg.menu_bar && cfg.ai_usage {
         ai_usage::start(cfg.claude_limit_5h, cfg.claude_usage_oauth, || {});
     }
