@@ -65,7 +65,7 @@ pub enum Key {
     /// the menu bar goes solid while a maximized window is under it
     MenuBarSolid,
     FullscreenReveal,
-    /// 0 the picker (live previews), 1 the fan of cards
+    /// 0 the fan of cards, 1 the picker (live previews)
     WindowPreview,
     WindowDots,
     ClickCycles,
@@ -89,8 +89,8 @@ const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
 const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
-const PREVIEWS: [&str; 2] = ["picker", "fan"];
-const PREVIEW_NAMES: [&str; 2] = ["Previews", "Fan"];
+const PREVIEWS: [&str; 2] = ["fan", "picker"];
+const PREVIEW_NAMES: [&str; 2] = ["Fan", "Previews"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
 const CHOICES: [Key; 5] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor, Key::WindowPreview];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];

@@ -90,15 +90,17 @@ pub struct Config {
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
     pub launchpad_style: String,
     /// While a full-screen app is in front (a browser in F11, a video, a borderless game), resting the pointer on
-    /// the bottom edge slides the dock up over it, as on macOS. Off: the dock stays away until that app leaves.
+    /// the bottom edge slides the dock up over it, as on macOS. Off (the default): the dock stays away until that
+    /// app leaves.
     pub fullscreen_reveal: bool,
-    /// What hovering an app with several windows shows: "picker" (a row of live previews with titles and close
-    /// buttons, the default) or "fan" (the hand of cards).
+    /// What hovering an app with several windows shows: "fan" (the hand of cards, the default) or "picker" (a row
+    /// of live previews with titles and close buttons).
     pub window_preview: String,
-    /// An app with two windows gets two running dots, with three or more three (off: always one, as on macOS).
+    /// An app with two windows gets two running dots, with three or more three (off, the default: always one, as
+    /// on macOS).
     pub window_dots: bool,
-    /// Clicking the icon of the app in front goes to its next window when it has several (off: the click
-    /// minimizes them all, as it does for an app with one window).
+    /// Clicking the icon of the app in front goes to its next window when it has several (off, the default: the
+    /// click minimizes them all, as it does for an app with one window).
     pub click_cycles: bool,
     /// The menu bar stays where it is, on top, while a full-screen app is in front (off, the default: it goes
     /// away with the dock until that app leaves). Exclusive full screen, which nothing can be drawn over, still
@@ -280,11 +282,12 @@ impl Default for Config {
             language: "auto".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
-            fullscreen_reveal: true,
-            window_preview: "picker".into(),
-            window_dots: true,
-            click_cycles: true,
-            menu_bar_fullscreen: false, // opt in: a full-screen video keeps the whole screen unless asked
+            // the window and full-screen options are opt in: an upgraded dock acts as it did until they are turned on
+            fullscreen_reveal: false,
+            window_preview: "fan".into(),
+            window_dots: false,
+            click_cycles: false,
+            menu_bar_fullscreen: false, // a full-screen video keeps the whole screen unless asked
             extra: Map::new(),
         }
     }
@@ -544,27 +547,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_and_fullscreen_settings_default_on_and_round_trip() {
-        // a config written before these existed (every 0.7.0 one) gets the defaults and keeps everything else
+    fn window_and_fullscreen_settings_default_off_and_round_trip() {
+        // a config written before these existed (every 0.8.0 one) gets the defaults, which keep the dock as it was,
+        // and keeps everything else
         let old = Config::from_value(Some(json!({ "AutoHide": true, "IconSize": 48.0, "AppsInDock": true }))).unwrap();
-        assert!(old.fullscreen_reveal && old.window_dots && old.click_cycles && !old.menu_bar_fullscreen);
-        assert!(Config::from_value(Some(json!({ "MenuBarFullscreen": true, "AppsInDock": true }))).unwrap().menu_bar_fullscreen);
-        assert_eq!(old.window_preview, "picker");
+        assert!(!old.fullscreen_reveal && !old.window_dots && !old.click_cycles && !old.menu_bar_fullscreen);
+        assert_eq!(old.window_preview, "fan");
         assert!(old.auto_hide);
         assert_eq!(old.icon_size, 48.0);
         let saved = old.to_value();
-        assert_eq!(saved["FullscreenReveal"], Value::Bool(true));
-        assert_eq!(saved["WindowPreview"], Value::String("picker".into()));
+        assert_eq!(saved["FullscreenReveal"], Value::Bool(false));
+        assert_eq!(saved["WindowDots"], Value::Bool(false));
+        assert_eq!(saved["ClickCycles"], Value::Bool(false));
+        assert_eq!(saved["MenuBarFullscreen"], Value::Bool(false));
+        assert_eq!(saved["WindowPreview"], Value::String("fan".into()));
 
+        // each one turned on survives a save and a load
         let set = Config::from_value(Some(json!({
-            "FullscreenReveal": false, "WindowPreview": "fan", "WindowDots": false, "ClickCycles": false, "AppsInDock": true,
+            "FullscreenReveal": true, "WindowPreview": "picker", "WindowDots": true, "ClickCycles": true,
+            "MenuBarFullscreen": true, "AppsInDock": true,
         }))).unwrap();
-        assert!(!set.fullscreen_reveal && !set.window_dots && !set.click_cycles);
-        assert_eq!(set.window_preview, "fan");
-        assert_eq!(set.to_value()["WindowPreview"], Value::String("fan".into()));
+        assert!(set.fullscreen_reveal && set.window_dots && set.click_cycles && set.menu_bar_fullscreen);
+        assert_eq!(set.window_preview, "picker");
+        let again = Config::from_value(Some(set.to_value())).unwrap();
+        assert!(again.fullscreen_reveal && again.window_dots && again.click_cycles && again.menu_bar_fullscreen);
+        assert_eq!(again.window_preview, "picker");
         // a value this build does not know falls back to the default instead of breaking the hover
         let odd = Config::from_value(Some(json!({ "WindowPreview": "grid", "AppsInDock": true }))).unwrap();
-        assert_eq!(odd.window_preview, "picker");
+        assert_eq!(odd.window_preview, "fan");
     }
 
     #[test]
