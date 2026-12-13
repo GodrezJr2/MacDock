@@ -511,7 +511,17 @@ fn zh(s: &str) -> Option<&'static str> {
         "Restart MacDock" => "重启 MacDock",
         "Reset to Defaults" => "恢复默认设置",
         "Click again to reset" => "再次点击以重置",
-        "Fan out windows on hover" => "悬停时展开窗口预览",
+        "Show an app's windows on hover" => "悬停时显示应用的窗口",
+        "Windows on hover" => "悬停时的窗口样式",
+        "Previews" => "预览",
+        "Fan" => "扇形",
+        "A dot for each window" => "每个窗口一个圆点",
+        "Click cycles through an app's windows" => "点击在应用的各个窗口间切换",
+        "Show dock over full-screen apps" => "在全屏应用上显示程序坞",
+        "Menu bar over full-screen apps" => "在全屏应用上显示菜单栏",
+        "Show All Windows" => "显示所有窗口",
+        "Minimize All" => "全部最小化",
+        "Close All Windows" => "关闭所有窗口",
         "Windows key opens Spotlight" => "按 Windows 键打开聚焦搜索",
         "Reset Animations" => "重置动画",
         "Open config.json" => "打开 config.json",
@@ -838,6 +848,18 @@ mod tests {
         }
         assert_eq!(from_windows_ui_language(0x0421), Lang::Id);
         assert_eq!(resolve("zh-CN"), Lang::ZhCn);
+    }
+
+    #[test]
+    fn window_and_fullscreen_strings_are_translated() {
+        for s in [
+            "Show an app's windows on hover", "Windows on hover", "Previews", "Fan", "A dot for each window",
+            "Click cycles through an app's windows", "Show dock over full-screen apps", "Menu bar over full-screen apps",
+            "Show All Windows", "Minimize All", "Close All Windows",
+        ] {
+            assert!(id(s).is_some(), "no Indonesian for {s:?}");
+            assert!(zh(s).is_some(), "no Simplified Chinese for {s:?}");
+        }
     }
 
     #[test]
