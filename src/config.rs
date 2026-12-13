@@ -7,6 +7,8 @@ pub struct Config {
     pub pinned: Vec<String>,
     pub icon_size: f64,
     pub magnify: f64,
+    /// Gap between the dock and the bottom of the screen, in DIPs (0: the plate touches the edge).
+    pub dock_gap: f64,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub genie: bool,
@@ -18,6 +20,9 @@ pub struct Config {
     pub badges: bool,
     /// Host the notification-area icons behind a ^ item in the menu bar.
     pub tray_icons: bool,
+    /// A maximized window under the menu bar turns the bar solid (dark or light by theme), as macOS does; off keeps
+    /// the bar as it is over every window.
+    pub menu_bar_solid: bool,
     /// Claude Code / Codex token burn and limits in the menu bar, read from their local logs.
     pub ai_usage: bool,
     /// Tokens per 5-hour Claude block that count as 100% (Claude Code logs no limit itself). None = no %.
@@ -55,6 +60,8 @@ pub struct Config {
     pub app_switcher: bool,
     /// Alt+Tab lists only the windows on the monitor it opens on (and the current virtual desktop always).
     pub switcher_this_screen: bool,
+    /// Alt+Tab lists each window on its own (titled, in Z-order) instead of one icon per app.
+    pub switcher_per_window: bool,
     /// How long the Genie minimize takes, in ms (restoring takes a little less).
     pub genie_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
@@ -68,8 +75,18 @@ pub struct Config {
     /// The dock's glass shows the app windows behind it, captured live (backdrop.rs). Off: the wallpaper only,
     /// for GPUs or drivers that struggle with window capture.
     pub live_glass: bool,
-    /// Interface language: "auto" (follow Windows), "en" or "id".
+    /// An app's icon bounces while it starts, as on macOS (#18: some want it still).
+    pub launch_bounce: bool,
+    /// A colour laid over the dock's glass: "none" (clear, the default), "auto" (dark in Windows dark mode,
+    /// light otherwise), "dark", "light" or "color" (dock_tint_color).
+    pub dock_tint: String,
+    /// For "color": blue, purple, pink, orange, green, or any "#RRGGBB".
+    pub dock_tint_color: String,
+    /// How strong the tint is, 0 to 1.
+    pub dock_tint_strength: f64,
+    /// Interface language: "auto" (follow Windows), "en", "id" or "zh-CN".
     pub language: String,
+    pub interface_font: String,
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
     pub launchpad_style: String,
     /// While a full-screen app is in front (a browser in F11, a video, a borderless game), resting the pointer on
@@ -97,6 +114,8 @@ pub const MAGNIFY: (f64, f64) = (1.0, 3.0);
 pub const GENIE_MS: (f64, f64) = (150.0, 1500.0);
 pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
+/// Settings slider range for the gap under the dock, in DIPs
+pub const DOCK_GAP: (f64, f64) = (0.0, 24.0);
 
 impl Config {
     /// Per-frame smoothing factor for a rate (1/s) scaled by a speed setting; 1 = jump there now.
@@ -140,6 +159,68 @@ pub fn path() -> String {
 /// The dock's Apps item (macOS 26's Launchpad icon): opens the Apps window, or the full-screen Launchpad.
 pub const APPS_ITEM: &str = "macdock:apps";
 
+/// Values of DockTint, in the order Settings shows them.
+pub const TINTS: [&str; 5] = ["none", "auto", "dark", "light", "color"];
+/// Named DockTintColor values, in the order Settings shows them (macOS accent colours).
+pub const TINT_COLORS: [(&str, (u8, u8, u8)); 5] =
+    [("blue", (10, 132, 255)), ("purple", (191, 90, 242)), ("pink", (255, 55, 95)), ("orange", (255, 159, 10)), ("green", (48, 209, 88))];
+
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+    #[test]
+    fn tint_defaults_clear_and_parses_colours() {
+        let mut c = Config::default();
+        assert_eq!(c.dock_tint_rgba(true), None, "clear glass by default, as in 0.7.0");
+        c.dock_tint = "auto".into();
+        assert_eq!(c.dock_tint_rgba(true), Some((36, 31, 28, 89)));
+        assert_eq!(c.dock_tint_rgba(false), Some((249, 247, 245, 89)));
+        c.dock_tint = "color".into();
+        c.dock_tint_color = "#FF8000".into();
+        c.dock_tint_strength = 1.0;
+        assert_eq!(c.dock_tint_rgba(false), Some((255, 128, 0, 255)));
+        c.dock_tint_strength = 0.0;
+        assert_eq!(c.dock_tint_rgba(false), None);
+        assert_eq!(tint_rgb("Purple"), Some((191, 90, 242)));
+        assert_eq!(tint_rgb("#12345"), None);
+        assert_eq!(tint_rgb("nope"), None);
+        let v = Config::from_value(Some(serde_json::json!({"DockTint": "dark", "DockTintColor": "#00ff00", "DockTintStrength": 3.0, "AppsInDock": true}))).unwrap();
+        assert_eq!((v.dock_tint.as_str(), v.dock_tint_color.as_str(), v.dock_tint_strength), ("dark", "#00ff00", 1.0));
+        let back = Config::from_value(Some(v.to_value())).unwrap();
+        assert_eq!(back.dock_tint, "dark");
+    }
+}
+
+/// A DockTintColor as RGB: a name from TINT_COLORS or "#RRGGBB".
+pub fn tint_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    if let Some(&(_, c)) = TINT_COLORS.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)) {
+        return Some(c);
+    }
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((p(0)?, p(2)?, p(4)?))
+}
+
+impl Config {
+    /// The colour laid over the dock's glass (RGBA), or None for clear glass.
+    pub fn dock_tint_rgba(&self, system_dark: bool) -> Option<(u8, u8, u8, u8)> {
+        const DARK: (u8, u8, u8) = (36, 31, 28);
+        const LIGHT: (u8, u8, u8) = (249, 247, 245);
+        let rgb = match self.dock_tint.as_str() {
+            "auto" => if system_dark { DARK } else { LIGHT },
+            "dark" => DARK,
+            "light" => LIGHT,
+            "color" => tint_rgb(&self.dock_tint_color)?,
+            _ => return None,
+        };
+        let a = (self.dock_tint_strength.clamp(0.0, 1.0) * 255.0).round() as u8;
+        (a > 0).then_some((rgb.0, rgb.1, rgb.2, a))
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -158,6 +239,7 @@ impl Default for Config {
             .collect(),
             icon_size: 52.0,
             magnify: 1.75,
+            dock_gap: 6.0,
             hide_taskbar: true,
             menu_bar: true,
             genie: true,
@@ -165,6 +247,7 @@ impl Default for Config {
             auto_hide: false,
             badges: true,
             tray_icons: true,
+            menu_bar_solid: false,
             ai_usage: true,
             claude_limit_5h: None,
             claude_usage_oauth: false,
@@ -181,6 +264,7 @@ impl Default for Config {
             desktop_widgets: true,
             app_switcher: true,
             switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
+            switcher_per_window: false, // opt in: the one-icon-per-app list stays the default
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
@@ -189,7 +273,12 @@ impl Default for Config {
             hide_speed: 1.0,
             reduce_motion: false,
             live_glass: true,
+            launch_bounce: true,
+            dock_tint: "none".into(),
+            dock_tint_color: "blue".into(),
+            dock_tint_strength: 0.35,
             language: "auto".into(),
+            interface_font: "auto".into(),
             launchpad_style: "apps".into(),
             fullscreen_reveal: true,
             window_preview: "picker".into(),
@@ -237,6 +326,7 @@ impl Config {
         b("AutoHide", &mut c.auto_hide);
         b("Badges", &mut c.badges);
         b("TrayIcons", &mut c.tray_icons);
+        b("MenuBarSolidWhenMaximized", &mut c.menu_bar_solid);
         b("AiUsage", &mut c.ai_usage);
         b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
@@ -251,10 +341,12 @@ impl Config {
         b("DesktopWidgets", &mut c.desktop_widgets);
         b("AppSwitcher", &mut c.app_switcher);
         b("SwitcherThisScreen", &mut c.switcher_this_screen);
+        b("SwitcherPerWindow", &mut c.switcher_per_window);
         b("ReduceMotion", &mut c.reduce_motion);
         // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
+        b("LaunchBounce", &mut c.launch_bounce);
         b("FullscreenReveal", &mut c.fullscreen_reveal);
         b("WindowDots", &mut c.window_dots);
         b("ClickCycles", &mut c.click_cycles);
@@ -273,9 +365,23 @@ impl Config {
         f("MagnifySpeed", &mut c.magnify_speed, SPEED.0, SPEED.1);
         f("AutoHideDelay", &mut c.hide_delay_ms, HIDE_DELAY_MS.0, HIDE_DELAY_MS.1);
         f("AutoHideSpeed", &mut c.hide_speed, SPEED.0, SPEED.1);
+        f("DockTintStrength", &mut c.dock_tint_strength, 0.0, 1.0);
+        if let Some(Value::String(face)) = v.remove("InterfaceFont") {
+            c.interface_font = face;
+        }
         if let Some(l) = v.remove("Language").and_then(|x| x.as_str().map(String::from)) {
-            if ["auto", "en", "id"].contains(&l.as_str()) {
+            if crate::i18n::LANGUAGES.iter().any(|&(code, _)| code == l) {
                 c.language = l;
+            }
+        }
+        if let Some(s) = v.remove("DockTint").and_then(|x| x.as_str().map(String::from)) {
+            if TINTS.contains(&s.as_str()) {
+                c.dock_tint = s;
+            }
+        }
+        if let Some(s) = v.remove("DockTintColor").and_then(|x| x.as_str().map(String::from)) {
+            if tint_rgb(&s).is_some() {
+                c.dock_tint_color = s;
             }
         }
         if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
@@ -303,6 +409,9 @@ impl Config {
         }
         if let Some(x) = v.remove("Magnify").and_then(|x| x.as_f64()) {
             c.magnify = x.clamp(MAGNIFY.0, MAGNIFY.1);
+        }
+        if let Some(x) = v.remove("DockGap").and_then(|x| x.as_f64()) {
+            c.dock_gap = x.clamp(DOCK_GAP.0, DOCK_GAP.1);
         }
         c.extra = v;
         // docks set up before the Apps item existed get it once, after Finder (File Explorer) as on macOS;
@@ -353,13 +462,19 @@ impl Config {
             "DesktopWidgets": self.desktop_widgets,
             "AppSwitcher": self.app_switcher,
             "SwitcherThisScreen": self.switcher_this_screen,
+            "SwitcherPerWindow": self.switcher_per_window,
             "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
             "AutoHideSpeed": self.hide_speed,
             "ReduceMotion": self.reduce_motion,
             "LiveGlass": self.live_glass,
+            "LaunchBounce": self.launch_bounce,
+            "DockTint": self.dock_tint,
+            "DockTintColor": self.dock_tint_color,
+            "DockTintStrength": self.dock_tint_strength,
             "Language": self.language,
+            "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,
             "FullscreenReveal": self.fullscreen_reveal,
             "WindowPreview": self.window_preview,
@@ -370,6 +485,9 @@ impl Config {
         if let Value::Object(f) = fields {
             m.extend(f);
         }
+        // written apart: one more key in the json! above overflows the macro's recursion limit
+        m.insert("DockGap".into(), json!(self.dock_gap));
+        m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
         Value::Object(m)
     }
 
@@ -397,6 +515,11 @@ impl Config {
 /// The Alt+Tab "this screen only" switch as it is on disk now (read per Alt+Tab, so it applies at once).
 pub fn switcher_this_screen() -> bool {
     read_disk().and_then(|v| v.get("SwitcherThisScreen").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_this_screen)
+}
+
+/// The Alt+Tab "one entry per window" switch as it is on disk now (read per Alt+Tab, so it applies at once).
+pub fn switcher_per_window() -> bool {
+    read_disk().and_then(|v| v.get("SwitcherPerWindow").and_then(Value::as_bool)).unwrap_or(Config::default().switcher_per_window)
 }
 
 /// config.json as it is on disk now.
@@ -445,6 +568,23 @@ mod tests {
     }
 
     #[test]
+    fn interface_font_round_trips() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.interface_font, "auto");
+        cfg.interface_font = "测试字体".into();
+        assert_eq!(Config::from_value(Some(cfg.to_value())).unwrap().interface_font, "测试字体");
+    }
+
+    #[test]
+    fn language_choices_round_trip() {
+        for &(code, _) in crate::i18n::LANGUAGES {
+            let mut cfg = Config::default();
+            cfg.language = code.into();
+            assert_eq!(Config::from_value(Some(cfg.to_value())).unwrap().language, code);
+        }
+    }
+
+    #[test]
     fn secondary_docks_default_true_and_round_trip() {
         let default = Config::default();
         assert!(default.secondary_docks);
@@ -457,6 +597,14 @@ mod tests {
         assert_eq!(Config::from_value(Some(json!({ "SecondaryDocks": "false", "AppsInDock": true }))).unwrap().secondary_docks, true);
         let legacy_saved = legacy.to_value();
         assert_eq!(legacy_saved["SecondaryDocks"], Value::Bool(true));
+    }
+
+    #[test]
+    fn menu_bar_solid_is_off_by_default_and_saved_under_its_name() {
+        assert!(!Config::default().menu_bar_solid);
+        let on = Config::from_value(Some(json!({ "MenuBarSolidWhenMaximized": true, "AppsInDock": true }))).unwrap();
+        assert!(on.menu_bar_solid);
+        assert_eq!(on.to_value()["MenuBarSolidWhenMaximized"], Value::Bool(true));
     }
 
     #[test]

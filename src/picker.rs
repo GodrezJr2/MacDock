@@ -624,7 +624,7 @@ impl Picker {
     /// Rasterize the titles that are missing or were cut for another cell width.
     fn titles(&mut self) {
         let s = self.s;
-        let font = Font { face: gfx::UI, px: (12.0 * s).round() as i32, weight: 500 };
+        let font = Font { face: gfx::ui_face(), px: (12.0 * s).round() as i32, weight: 500 };
         let room = self.lay.cell_w - (2.0 * CELL_PAD + 2.0 * CLOSE_R + 8.0) * s;
         let key = self.lay.cell_w as u32;
         for c in &mut self.cells {

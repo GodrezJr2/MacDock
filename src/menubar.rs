@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
@@ -19,12 +20,12 @@ use windows::Win32::UI::Shell::{ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{self, Font, Surface};
-use crate::menu::{self, Anchor, Entry};
+use crate::menu::{self, Entry};
 use crate::shell::{self, Shell};
 use crate::{push, Ev};
 
 const H: f64 = 30.0;
-const FONT_PX: f64 = 13.5;
+const FONT_PX: f64 = 14.0;
 const GLYPH_PX: f64 = 15.0;
 const PAD_X: f64 = 9.0; // inside each button
 const GAP: f64 = 1.0; // between buttons
@@ -36,6 +37,9 @@ const TIMER_TICK: usize = 1;
 const TIMER_DISPLAY: usize = 2;
 /// a new wallpaper has faded in: read the desktop again
 const TIMER_WALLPAPER: usize = 3;
+/// the solid-menu-bar crossfade (about 150 ms of 16 ms steps)
+const TIMER_SOLID: usize = 4;
+const SOLID_STEP: f32 = 16.0 / 150.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const VK_CONTROL: u8 = 0x11;
@@ -245,9 +249,13 @@ fn clock_text() -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let t = unsafe { GetLocalTime() };
+    if crate::i18n::lang() == crate::i18n::Lang::ZhCn {
+        let day = ["日", "一", "二", "三", "四", "五", "六"][t.wDayOfWeek as usize % 7];
+        return format!("{}月{}日 周{day}   {}", t.wMonth, t.wDay, crate::i18n::hm(t.wHour, t.wMinute));
+    }
     format!(
-        "{} {} {}   {:02}:{:02}",
-        DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12], t.wHour, t.wMinute
+        "{} {} {}   {}",
+        DAYS[t.wDayOfWeek as usize % 7], t.wDay, MONTHS[(t.wMonth as usize + 11) % 12], crate::i18n::hm(t.wHour, t.wMinute)
     )
 }
 
@@ -281,10 +289,54 @@ fn inform(owner: HWND, msg: &str) {
 
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
-fn at_login() -> bool {
+/// Where Task Manager's Startup apps page (and Settings > Apps > Startup) records an entry it turned off.
+const STARTUP_APPROVED: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+
+/// The command line in the Run key, if there is one.
+fn run_value() -> Option<String> {
     unsafe {
-        let mut len = 0u32;
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("MacDock"), RRF_RT_REG_SZ, None, None, Some(&mut len)).is_ok()
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("MacDock"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).ok().ok()?;
+        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    }
+}
+
+/// Turned off in Task Manager's Startup apps: the Run value is still there, but Windows skips it (#25: the menu
+/// said "Open MacDock at Login" was on while nothing started). The first byte is odd when it is off.
+fn startup_disabled() -> bool {
+    unsafe {
+        let mut buf = [0u8; 16];
+        let mut len = buf.len() as u32;
+        RegGetValueW(HKEY_CURRENT_USER, STARTUP_APPROVED, w!("MacDock"), RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)).is_ok()
+            && len > 0
+            && buf[0] & 1 == 1
+    }
+}
+
+fn at_login() -> bool {
+    run_value().is_some() && !startup_disabled()
+}
+
+fn set_run_value(k: HKEY) {
+    if let Ok(exe) = std::env::current_exe() {
+        let v = shell::wide(&format!("\"{}\"", exe.display()));
+        unsafe {
+            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
+            let _ = RegSetValueExW(k, w!("MacDock"), 0, REG_SZ, Some(bytes));
+        }
+    }
+}
+
+/// Clear Task Manager's "off" mark, so the Run value counts again.
+fn clear_startup_disabled() {
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, STARTUP_APPROVED, 0, KEY_SET_VALUE, &mut k).is_ok() {
+            let _ = RegDeleteValueW(k, w!("MacDock"));
+            let _ = RegCloseKey(k);
+        }
     }
 }
 
@@ -296,12 +348,28 @@ fn toggle_login() {
         }
         if at_login() {
             let _ = RegDeleteValueW(k, w!("MacDock"));
-        } else if let Ok(exe) = std::env::current_exe() {
-            let v = shell::wide(&format!("\"{}\"", exe.display()));
-            let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
-            let _ = RegSetValueExW(k, w!("MacDock"), 0, REG_SZ, Some(bytes));
+        } else {
+            set_run_value(k);
+            clear_startup_disabled();
         }
         let _ = RegCloseKey(k);
+    }
+}
+
+/// At start: when "Open MacDock at Login" is on but its Run value points at an exe that is no longer there
+/// (macdock.exe moved, or unzipped again somewhere else), point it at this one, so the next login starts it (#25).
+pub fn heal_login() {
+    let Some(cmd) = run_value() else { return };
+    let path = cmd.trim().trim_matches('"');
+    if path.is_empty() || std::path::Path::new(path).is_file() {
+        return;
+    }
+    unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut k).is_ok() {
+            set_run_value(k);
+            let _ = RegCloseKey(k);
+        }
     }
 }
 
@@ -366,7 +434,8 @@ pub struct MenuBar {
     ai_gen: u64,
     ai_label: String,
     ai_pct: Option<f64>,
-    ai_live: bool,
+    ai_available: bool,
+    ai_active: bool,
     surface: Option<Surface>,
     dark_text: bool, // the wallpaper behind the bar is bright, so the content is drawn black
     slots: Vec<Slot>,
@@ -382,6 +451,11 @@ pub struct MenuBar {
     tracking: bool,
     dirty: bool,
     pub auto_hide_dock: bool,
+    solid_opt: bool,      // Settings: go solid while a maximized window is under the bar
+    covered: bool,        // such a window is under the bar now
+    solid_mix: f32,       // 0 = the usual bar, 1 = solid; crossfades to `covered`
+    solid_dark: bool,     // the colour the solid bar takes: dark in Windows dark mode
+    reduce_motion: bool,  // snap instead of crossfading
 }
 
 impl MenuBar {
@@ -392,10 +466,11 @@ impl MenuBar {
         watch_net();
         MenuBar {
             hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
-            ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_live: false,
+            ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
+            solid_opt: false, covered: false, solid_mix: 0.0, solid_dark: false, reduce_motion: false,
         }
     }
 
@@ -589,18 +664,19 @@ impl MenuBar {
         }
         self.ai_gen = g;
         let Some(s) = crate::ai_usage::summary() else { return };
-        let r = s.rate5();
+        let rate = s.active_rate();
         let pct = s.worst_pct();
-        let label = if r > 0.0 {
-            format!("{}/s", crate::ai_usage::compact(r))
+        let label = if let Some(r) = rate {
+            crate::i18n::fmt!("{}/s", "{}/秒", crate::ai_usage::compact(r))
         } else {
             pct.map(|p| format!("{p:.0}%")).unwrap_or_default()
         };
-        let live = s.providers().next().is_some();
-        if label != self.ai_label || pct != self.ai_pct || live != self.ai_live {
+        let available = s.providers().next().is_some();
+        if label != self.ai_label || pct != self.ai_pct || available != self.ai_available || rate.is_some() != self.ai_active {
             self.ai_label = label;
             self.ai_pct = pct;
-            self.ai_live = live;
+            self.ai_available = available;
+            self.ai_active = rate.is_some();
             self.dirty = true;
         }
     }
@@ -653,6 +729,7 @@ impl MenuBar {
                 crate::flyout::forget_backdrop();
                 self.load_frost();
             }
+            BarEv::Timer(TIMER_SOLID) => self.step_solid(),
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
@@ -676,6 +753,60 @@ impl MenuBar {
         }
         self.render();
         None
+    }
+
+    /// Settings: the solid mode is on or off. Off, a bar that is solid right now goes back to the usual look.
+    pub fn set_solid_option(&mut self, on: bool) {
+        self.solid_opt = on;
+        if !on {
+            self.set_covered(false);
+            self.render();
+        }
+    }
+
+    /// Settings: Reduce motion snaps the solid bar instead of crossfading it.
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+    }
+
+    /// Once per refresh (main.rs, next to the fullscreen check): is a maximized window under the bar? Asks Windows
+    /// only while the option is on, and only for the foreground window's rect; no hooks, no timer of its own.
+    pub fn poll_covered(&mut self) {
+        if !self.solid_opt || self.hidden {
+            return;
+        }
+        // a full-screen window covers the bar too, but there the bar has its dark strip instead (set_over_app)
+        let covered = !self.over_app && unsafe { covers_bar(self.px(H)) };
+        self.set_covered(covered);
+        self.render();
+    }
+
+    fn set_covered(&mut self, on: bool) {
+        if on == self.covered {
+            return;
+        }
+        self.covered = on;
+        if on {
+            self.solid_dark = crate::sysctl::system_dark();
+        }
+        if self.reduce_motion {
+            self.solid_mix = if on { 1.0 } else { 0.0 };
+            self.dirty = true;
+        } else {
+            unsafe { SetTimer(self.hwnd, TIMER_SOLID, 16, None) };
+        }
+    }
+
+    /// One frame of the crossfade; the timer stops once the bar has reached its state.
+    fn step_solid(&mut self) {
+        let target = if self.covered { 1.0 } else { 0.0 };
+        self.solid_mix = if self.solid_mix < target { (self.solid_mix + SOLID_STEP).min(target) } else { (self.solid_mix - SOLID_STEP).max(target) };
+        self.dirty = true;
+        if self.solid_mix == target {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_SOLID);
+            }
+        }
     }
 
     /// Draw again from scratch (the interface language changed).
@@ -763,10 +894,37 @@ impl MenuBar {
 
     // -------------------------------------------------------------- menus
 
-    fn show_menu(&mut self, i: usize) -> Option<BarAct> {
-        let item = self.slots[i].item;
-        let app = self.app_name.clone();
-        let (entries, acts): (Vec<Entry>, Vec<Do>) = match item {
+    fn show_menu(&mut self, mut i: usize) -> Option<BarAct> {
+        loop {
+            let (entries, acts) = self.menu_entries(self.slots[i].item);
+            self.open = Some(i);
+            self.dirty = true;
+            self.render();
+            let result = menu::bar_popup(self.hwnd, &entries, self.px(self.slots[i].x), self.px(H) + 1, self.dpi);
+            self.open = None;
+            self.hover = None;
+            self.dirty = true;
+            if let menu::MenuResult::BarClick(x) = result {
+                if let Some(next) = self.slot_at(x).filter(|&next| next != i) {
+                    if matches!(self.slots[next].item, Item::Logo | Item::App | Item::Menu(_)) {
+                        i = next;
+                        continue;
+                    }
+                    self.render();
+                    return self.click(next);
+                }
+            }
+            self.render();
+            return match result {
+                menu::MenuResult::Chosen(row) => self.run(acts.into_iter().nth(row)?),
+                _ => None,
+            };
+        }
+    }
+
+    fn menu_entries(&self, item: Item) -> (Vec<Entry>, Vec<Do>) {
+        let app = self.display_app_name().to_string();
+        match item {
             Item::Logo => self.system_menu(),
             Item::App => split(vec![
                 (Entry::item(crate::i18n::fill("Hide {}", &app)), Do::HideApp),
@@ -818,19 +976,8 @@ impl MenuBar {
                 (Entry::item(crate::i18n::fill("{} Help", &app)).gesture("F1"), Do::Keys(&[0x70])),
                 (Entry::item("Windows Tips"), Do::Launch("ms-get-started:")),
             ]),
-            _ => return None,
-        };
-        self.open = Some(i);
-        self.dirty = true;
-        self.render();
-        let s = &self.slots[i];
-        let chosen = menu::popup(self.hwnd, &entries, Anchor::Below(self.px(s.x), self.px(H) + 1), self.dpi);
-        crate::ensure_no_activate(self.hwnd);
-        self.open = None;
-        self.hover = None;
-        self.dirty = true;
-        self.render();
-        self.run(acts.into_iter().nth(chosen?)?)
+            _ => unreachable!("only menu titles have entries"),
+        }
     }
 
     fn system_menu(&self) -> (Vec<Entry>, Vec<Do>) {
@@ -915,12 +1062,12 @@ impl MenuBar {
                 let _ = SetSuspendState(false, false, false);
             },
             Do::Restart => {
-                if confirm(self.hwnd, "Restart now?") {
+                if confirm(self.hwnd, crate::i18n::t("Restart now?")) {
                     shell::run_hidden("shutdown.exe", "/r /t 0");
                 }
             }
             Do::ShutDown => {
-                if confirm(self.hwnd, "Shut down now?") {
+                if confirm(self.hwnd, crate::i18n::t("Shut down now?")) {
                     shell::run_hidden("shutdown.exe", "/s /t 0");
                 }
             }
@@ -957,8 +1104,8 @@ impl MenuBar {
                         self.update = true;
                         return self.offer_update(&v, &url);
                     }
-                    Ok(None) => inform(self.hwnd, &format!("MacDock {cur} is the latest version.")),
-                    Err(e) => inform(self.hwnd, &format!("Could not check for updates: {e}.")),
+                    Ok(None) => inform(self.hwnd, &crate::i18n::fmt!("MacDock {cur} is the latest version.", "MacDock {cur} 已是最新版本。")),
+                    Err(e) => inform(self.hwnd, &crate::i18n::fmt!("Could not check for updates: {e}.", "检查更新失败：{e}。")),
                 }
                 self.update = crate::update::available().is_some();
                 self.dirty = true;
@@ -972,12 +1119,17 @@ impl MenuBar {
     /// "Install and restart" (the exe is swapped in place, see update::install), or the release page.
     fn offer_update(&mut self, v: &str, url: &str) -> Option<BarAct> {
         let cur = crate::update::CURRENT;
-        let q = format!("MacDock {v} is available (you have {cur}).
+        let q = crate::i18n::fmt!("MacDock {v} is available (you have {cur}).
 
 Install it now? MacDock downloads it, checks it and restarts.
 
 Yes: install and restart
-No: open the release page");
+No: open the release page", "发现新版本 MacDock {v}，当前版本为 {cur}。
+
+是否立即安装？MacDock 将下载并校验更新，然后重新启动。
+
+是：安装并重启
+否：打开发布页面");
         let t = shell::wide(&q);
         let answer = unsafe { MessageBoxW(self.hwnd, windows::core::PCWSTR(t.as_ptr()), w!("MacDock"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST) };
         if answer == IDNO {
@@ -1005,9 +1157,11 @@ No: open the release page");
         match crate::update::take_install()? {
             Ok(_) => Some(BarAct::Restart),
             Err((v, url, e)) => {
-                if confirm(self.hwnd, &format!("Could not install MacDock {v}: {e}.
+                if confirm(self.hwnd, &crate::i18n::fmt!("Could not install MacDock {v}: {e}.
 
-Open the release page to update by hand?")) {
+Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
+
+是否打开发布页面手动更新？")) {
                     shell::launch(&url);
                 }
                 None
@@ -1017,8 +1171,12 @@ Open the release page to update by hand?")) {
 
     // -------------------------------------------------------------- layout and drawing
 
+    fn display_app_name(&self) -> &str {
+        if self.app_name == "File Explorer" { crate::i18n::t("File Explorer") } else { &self.app_name }
+    }
+
     fn font(&self, weight: i32) -> Font {
-        Font { face: gfx::UI, px: (FONT_PX * self.dpi).round() as i32, weight }
+        Font { face: gfx::ui_face(), px: (FONT_PX * self.dpi).round() as i32, weight }
     }
 
     fn glyph_font(&self, px: f64) -> Font {
@@ -1026,7 +1184,7 @@ Open the release page to update by hand?")) {
     }
 
     fn text_w(&self, s: &str, f: Font) -> f64 {
-        gfx::measure(s, f).0 as f64 / self.dpi
+        gfx::smooth_text_width(s, f) / self.dpi
     }
 
     fn battery_text(&self) -> String {
@@ -1041,8 +1199,8 @@ Open the release page to update by hand?")) {
     fn content_w(&self, it: Item) -> f64 {
         match it {
             Item::Logo => 13.0,
-            Item::App => self.text_w(&self.app_name, self.font(700)),
-            Item::Menu(m) => self.text_w(crate::i18n::t(m), self.font(500)),
+            Item::App => self.text_w(self.display_app_name(), self.font(600)),
+            Item::Menu(m) => self.text_w(crate::i18n::t(m), self.font(400)),
             Item::Chevron => self.text_w("\u{E70E}", self.glyph_font(11.0)),
             Item::Ai => 14.0 + if self.ai_label.is_empty() { 0.0 } else { 5.0 + self.text_w(&self.ai_label, self.font(400)) },
             Item::Battery => {
@@ -1069,7 +1227,7 @@ Open the release page to update by hand?")) {
         if self.tray {
             right.push(Item::Chevron);
         }
-        if self.ai && self.ai_live {
+        if self.ai && self.ai_available {
             right.push(Item::Ai);
         }
         if self.battery.is_some() {
@@ -1097,19 +1255,31 @@ Open the release page to update by hand?")) {
             self.surface = Surface::new(w, h);
         }
         let dpi = self.dpi as f32;
+        // the content colour: white over the wallpaper, or the opposite of the solid colour once it is mostly solid;
+        // always white on the dark strip over a full-screen app
+        let text_dark = !self.over_app && if self.solid_mix >= 0.5 { !self.solid_dark } else { self.dark_text };
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
-        // Over a full-screen app: a dark strip, so the content reads whatever the app shows under it.
-        pm.fill(if self.over_app { Color::from_rgba8(0x1E, 0x1C, 0x1C, 0xEB) } else { Color::from_rgba8(0, 0, 0, 1) });
-        let dark_text = self.dark_text && !self.over_app;
+        if self.over_app {
+            // over a full-screen app: a dark strip of its own, so the content reads whatever the app shows under it
+            // (it takes the place of the solid bar: poll_covered leaves that off there)
+            pm.fill(Color::from_rgba8(0x1E, 0x1C, 0x1C, 0xEB));
+        } else {
+            pm.fill(Color::from_rgba8(0, 0, 0, 1));
+            if self.solid_mix > 0.0 {
+                // a maximized window under the bar: a solid bar fades in over it, dark or light by the system theme
+                let v = if self.solid_dark { 30 } else { 246 };
+                pm.fill(Color::from_rgba8(v, v, v, (self.solid_mix * 255.0).round().max(1.0) as u8));
+            }
+        }
         let mut content = Pixmap::new(w, h).unwrap();
         for (i, s) in self.slots.iter().enumerate() {
             let lit = if self.open == Some(i) { 0x40 } else if self.hover == Some(i) { 0x30 } else { 0 };
             if lit > 0 {
                 if let Some(p) = gfx::rrect(s.x as f32 * dpi, 3.0 * dpi, s.w as f32 * dpi, (H as f32 - 6.0) * dpi, 5.0 * dpi) {
                     let mut paint = Paint::default();
-                    if dark_text {
+                    if text_dark {
                         paint.set_color_rgba8(0, 0, 0, lit / 2);
                     } else {
                         paint.set_color_rgba8(255, 255, 255, lit);
@@ -1133,11 +1303,11 @@ Open the release page to update by hand?")) {
                         }
                     }
                 }
-                Item::App => self.draw_text(&mut content, &self.app_name, self.font(700), cx, mid),
-                Item::Menu(m) => self.draw_text(&mut content, crate::i18n::t(m), self.font(500), cx, mid),
+                Item::App => self.draw_text(&mut content, self.display_app_name(), self.font(600), cx, mid),
+                Item::Menu(m) => self.draw_text(&mut content, crate::i18n::t(m), self.font(400), cx, mid),
                 Item::Chevron => self.draw_text(&mut content, "\u{E70E}", self.glyph_font(11.0), cx, mid),
                 Item::Ai => {
-                    draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_label.ends_with("/s"));
+                    draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_active);
                     if !self.ai_label.is_empty() {
                         self.draw_text(&mut content, &self.ai_label, self.font(400), cx + 19.0 * dpi, mid);
                     }
@@ -1169,7 +1339,7 @@ Open the release page to update by hand?")) {
                 Item::Clock => self.draw_text(&mut content, &self.clock, self.font(400), cx, mid),
             }
         }
-        if dark_text {
+        if text_dark {
             // bright wallpaper: the white glyphs turn black (coloured ones, like a charging battery, stay)
             for px in content.pixels_mut() {
                 let (r, g, b) = (px.red(), px.green(), px.blue());
@@ -1210,7 +1380,7 @@ Open the release page to update by hand?")) {
     }
 
     fn draw_text(&self, pm: &mut Pixmap, s: &str, f: Font, x: f32, mid: f32) {
-        if let Some(t) = gfx::text_ex(s, f, (255, 255, 255)) {
+        if let Some(t) = gfx::smooth_text(s, f) {
             let y = (mid - t.height() as f32 / 2.0).round() as i32;
             pm.draw_pixmap(x.round() as i32, y, t.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         }
@@ -1252,6 +1422,40 @@ fn white(a: u8) -> Paint<'static> {
     p.set_color_rgba8(255, 255, 255, a);
     p.anti_alias = true;
     p
+}
+
+/// The foreground window is a window of this monitor's width that reaches the bar's bottom edge: a maximized one
+/// (Windows keeps it under the AppBar space). GetWindowRect includes the invisible resize border, hence the slack.
+unsafe fn covers_bar(bar_px: i32) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() || shell::window_pid(fg) == std::process::id() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+        return false;
+    }
+    if GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(fg, &mut cls) as usize;
+    let cls = String::from_utf16_lossy(&cls[..n]);
+    if ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&cls.as_str()) {
+        return false;
+    }
+    // the bar lives on the primary monitor only
+    let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    if MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != primary {
+        return false;
+    }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(primary, &mut mi).as_bool() {
+        return false;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(fg, &mut r).is_err() {
+        return false;
+    }
+    let m = mi.rcMonitor;
+    const SLACK: i32 = 16; // the invisible border of a maximized window
+    r.left <= m.left + SLACK && r.right >= m.right - SLACK && r.top <= m.top + bar_px + 2 && r.bottom > m.top + bar_px
 }
 
 fn draw_logo(pm: &mut Pixmap, x: f32, mid: f32, dpi: f32) {

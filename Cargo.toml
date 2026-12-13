@@ -1,6 +1,6 @@
 [package]
 name = "macdock"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "A macOS-style dock and menu bar for Windows 11"
 license = "MIT"
@@ -52,6 +52,7 @@ features = [
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Time",
+    "Win32_UI_Controls_Dialogs",
     "Win32_Networking_WinHttp",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Storage_FileSystem",
@@ -68,6 +69,8 @@ features = [
     "Devices_WiFi",
     "Devices_Radios",
     "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Properties",
     "Security_Credentials",

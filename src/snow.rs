@@ -23,6 +23,8 @@ const TIMER: usize = 1;
 
 const WM_SNOW_RUN: u32 = WM_APP + 1; // wparam 1 = run, 0 = pause
 const WM_SNOW_QUIT: u32 = WM_APP + 2;
+/// re-read the screen once the current borrow is done (a display change can arrive mid-frame)
+const WM_SNOW_LAYOUT: u32 = WM_APP + 3;
 
 static HWND_SNOW: AtomicIsize = AtomicIsize::new(0);
 /// the thread is up (or on its way): a second set(true) before its window exists must not start another
@@ -166,23 +168,37 @@ thread_local! {
     static SNOW: std::cell::RefCell<Option<Snow>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Run f on the snow state. Win32 calls made while it is borrowed (ShowWindow, SetWindowPos,
+/// UpdateLayeredWindow) can deliver sent messages such as WM_DISPLAYCHANGE straight back into wndproc;
+/// a second borrow_mut there panicked and, inside an extern "system" callback, aborted the whole app.
+/// So a re-entrant call returns false instead of borrowing.
+fn with_snow(f: impl FnOnce(&mut Snow)) -> bool {
+    SNOW.with(|s| match s.try_borrow_mut() {
+        Ok(mut g) => {
+            if let Some(s) = g.as_mut() {
+                f(s);
+            }
+            true
+        }
+        Err(_) => false,
+    })
+}
+
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER => SNOW.with(|s| {
-            if let Some(s) = s.borrow_mut().as_mut() {
-                s.frame();
+        WM_TIMER => {
+            with_snow(|s| s.frame());
+        }
+        WM_SNOW_RUN => {
+            if !with_snow(|s| s.set_running(wp.0 != 0)) {
+                let _ = PostMessageW(h, WM_SNOW_RUN, wp, lp);
             }
-        }),
-        WM_SNOW_RUN => SNOW.with(|s| {
-            if let Some(s) = s.borrow_mut().as_mut() {
-                s.set_running(wp.0 != 0);
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SNOW_LAYOUT => {
+            if !with_snow(|s| s.layout()) {
+                let _ = PostMessageW(h, WM_SNOW_LAYOUT, WPARAM(0), LPARAM(0));
             }
-        }),
-        WM_DISPLAYCHANGE | WM_DPICHANGED => SNOW.with(|s| {
-            if let Some(s) = s.borrow_mut().as_mut() {
-                s.layout();
-            }
-        }),
+        }
         WM_SNOW_QUIT => {
             let _ = DestroyWindow(h);
         }

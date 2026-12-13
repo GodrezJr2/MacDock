@@ -43,6 +43,55 @@ Each release on GitHub uses its section from this file as its notes.
 - Leaving a full-screen app for another window brings dock and menu bar back at once (it took up to 3 seconds),
   and opening the dock's menu or Settings while a full-screen app is behind them no longer counts as leaving it.
 
+## [0.8.0] - 2026-12-12
+
+### Added
+- Control Center pages: clicking the text of a tile opens its page inside the panel (back with the chevron or Esc),
+  instead of Windows Settings.
+  - Power Mode: Efficiency, Balanced and Performance with a check, and a note while Energy Saver holds the mode.
+  - Sound: volume and the list of output devices; a click makes one the default (speakers, headphones, a monitor).
+  - Display: the built-in screen's brightness and a slider for each external monitor that supports DDC/CI, plus
+    Dark Mode. On a desktop PC the Display tile now appears too and dims the external monitors.
+  - Bluetooth: an on/off switch and your paired devices, connected ones first, with battery level when known.
+- Settings → Dock → "Distance from the screen edge" (0 to 24 px, `DockGap` in config.json), so the dock can sit on
+  the bottom edge (#16). It stays at 6 px by default.
+- Settings → Menu Bar → "Solid menu bar when a window is maximized" (`MenuBarSolidWhenMaximized`), off by default (#23).
+- Alt+Tab can show one entry per window instead of one per app (`SwitcherPerWindow`), off by default (#15).
+
+### Fixed
+- MacDock could crash when the screen resolution changed, for example when leaving a full-screen game.
+
+## [0.7.2] - 2026-12-12
+
+### Changed
+- Settings is now a sidebar with one page at a time (Dock, Appearance, Menu Bar, Desktop, Animation, General), like
+  System Settings on the Mac, instead of four groups on one long page. Rows that do nothing in the current setup are
+  hidden: tint colour and strength while the tint is off, the menu bar's options while the menu bar is off, and so on.
+- Tint colour is a row of colour dots, and the last one opens the Windows colour picker, so the tint can be any colour.
+
+### Fixed
+- A colour tint showed red and blue swapped on the dock (blue looked orange).
+
+## [0.7.1] - 2026-12-12
+
+### Added
+- Settings → Dock → "Glass tint" lays a colour over the dock's glass: None (clear, the default), Auto (dark in
+  Windows dark mode, light otherwise), Dark, Light, or a colour (blue, purple, pink, orange, green), with a
+  "Tint strength" slider. In config.json: `DockTint`, `DockTintColor` (a name or any `#RRGGBB`) and
+  `DockTintStrength` (0 to 1).
+- Simplified Chinese interface (thanks to vrix, #9), and an "Interface font" picker in Settings.
+- Settings → Animations → "Bounce icons while apps open" (`LaunchBounce` in config.json) turns off the launch
+  bounce. It stays on by default (#18).
+
+### Fixed
+- The menu bar clock and the clock widgets follow the Windows time format, so a 12-hour setting shows "11:42 PM"
+  instead of 23:42 (#21).
+- "Open MacDock at Login" works again when Task Manager's Startup apps had turned MacDock off, and the menu no longer
+  shows it as on in that case. If macdock.exe was moved, the login entry now points at the new place the next time
+  it starts (#25).
+- After a wallpaper change, the widgets take a fresh picture of the desktop instead of one from the middle of the
+  fade, so they no longer keep the old wallpaper's glass (#22).
+
 ## [0.7.0] - 2026-12-06
 
 ### Added
@@ -406,7 +455,10 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/GodrezJr2/MacDock/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GodrezJr2/MacDock/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/GodrezJr2/MacDock/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/GodrezJr2/MacDock/compare/v0.6.1...v0.6.2
@@ -432,3 +484,6 @@ AI usage flyouts) for Windows 11, written in Rust.
 [#1]: https://github.com/GodrezJr2/MacDock/issues/1
 [#2]: https://github.com/GodrezJr2/MacDock/issues/2
 [#3]: https://github.com/GodrezJr2/MacDock/issues/3
+[#15]: https://github.com/GodrezJr2/MacDock/issues/15
+[#16]: https://github.com/GodrezJr2/MacDock/issues/16
+[#23]: https://github.com/GodrezJr2/MacDock/issues/23

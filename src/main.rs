@@ -3,6 +3,8 @@
 //! that sleeps in GetMessage once nothing moves.
 
 #![windows_subsystem = "windows"]
+// the json! in config.rs writes out the whole config object: one more key than the default limit allows
+#![recursion_limit = "256"]
 
 mod backdrop;
 mod badges;
@@ -253,6 +255,10 @@ impl App {
                 }
             }
         }
+        // the same refresh asks whether a maximized window sits under the bar (its solid mode, if on)
+        if let Some(b) = self.bar.as_mut() {
+            b.poll_covered();
+        }
     }
 
     fn close_flyout(&mut self) {
@@ -415,8 +421,16 @@ impl App {
                             }
                         }
                     }
+                    Key::InterfaceFont => {
+                        gfx::set_interface_font(&c.interface_font);
+                        if let Some(b) = self.bar.as_mut() { b.redraw(); }
+                    }
                     Key::Language => {
                         i18n::set(&c.language);
+                        if let Some(w) = &self.win {
+                            let title = shell::wide(i18n::t("MacDock Settings"));
+                            unsafe { let _ = SetWindowTextW(w.hwnd, windows::core::PCWSTR(title.as_ptr())); }
+                        }
                         if let Some(b) = self.bar.as_mut() {
                             b.redraw();
                         }
@@ -427,6 +441,12 @@ impl App {
                         } else {
                             taskbar::restore(false);
                         }
+                    }
+                    Key::MenuBarSolid => {
+                        if let Some(b) = self.bar.as_mut() { b.set_solid_option(c.menu_bar_solid); }
+                    }
+                    Key::ReduceMotion => {
+                        if let Some(b) = self.bar.as_mut() { b.set_reduce_motion(c.reduce_motion); }
                     }
                     Key::BatteryPct | Key::AiUsage | Key::TrayIcons => {
                         let (o, on) = match k {
@@ -838,15 +858,19 @@ fn main() {
     if _single.is_none() {
         return;
     }
+    menubar::heal_login();
+    let cfg = Config::load();
+    i18n::set(&cfg.language);
+    gfx::set_interface_font(&cfg.interface_font);
     if low_integrity() {
         // Explorer refuses AppBars from a low-integrity process and %APPDATA% is read-only to it: this happens
         // when the exe sits in a folder with a Low Mandatory Label (e.g. a sandboxed build folder)
         unsafe {
             MessageBoxW(
                 None,
-                w!("MacDock is running at low integrity, so it cannot reserve screen space or save settings.
+                windows::core::PCWSTR(shell::wide(i18n::t("MacDock is running at low integrity, so it cannot reserve screen space or save settings.
 
-Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDock) and start it from there."),
+Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDock) and start it from there.")).as_ptr()),
                 w!("MacDock"),
                 MB_OK | MB_ICONWARNING,
             );
@@ -857,15 +881,18 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = windows::Win32::System::Ole::OleInitialize(None); // drag and drop onto the dock
     }
-    let cfg = Config::load();
-    i18n::set(&cfg.language);
     if cfg.hide_taskbar {
         taskbar::hide();
     }
     let hwnd = dock::create_window();
     dropfiles::register(hwnd);
     let genie = cfg.genie.then(genie::Genie::new);
-    let bar = cfg.menu_bar.then(|| menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent));
+    let bar = cfg.menu_bar.then(|| {
+        let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
+        b.set_solid_option(cfg.menu_bar_solid);
+        b.set_reduce_motion(cfg.reduce_motion);
+        b
+    });
     if cfg.menu_bar && cfg.ai_usage {
         ai_usage::start(cfg.claude_limit_5h, cfg.claude_usage_oauth, || {});
     }

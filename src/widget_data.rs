@@ -204,15 +204,15 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
-fn fetch_weather(city: &str) -> Result<Weather, String> {
+fn fetch_weather(city: &str, lang: &str) -> Result<Weather, String> {
     let get = |host: &str, path: &str| -> Result<serde_json::Value, String> {
         let (status, body) = crate::claude_oauth::get(host, path, "Accept: application/json\r\n")?;
         if status != 200 {
-            return Err(format!("weather service answered {status}"));
+            return Err(crate::i18n::fmt!("weather service answered {status}", "天气服务返回状态码 {status}"));
         }
         serde_json::from_str(&body).map_err(|_| "bad answer".to_string())
     };
-    let g = get("geocoding-api.open-meteo.com", &format!("/v1/search?name={}&count=1&language=en&format=json", enc(city.trim())))?;
+    let g = get("geocoding-api.open-meteo.com", &format!("/v1/search?name={}&count=1&language={lang}&format=json", enc(city.trim())))?;
     let r = g["results"].get(0).ok_or("city not found")?;
     let (lat, lon) = (r["latitude"].as_f64().ok_or("city not found")?, r["longitude"].as_f64().ok_or("city not found")?);
     let place = r["name"].as_str().unwrap_or(city).to_string();
@@ -236,20 +236,22 @@ fn fetch_weather(city: &str) -> Result<Weather, String> {
 /// The last reading for a city (None while the first one is on its way), and a number that changes with any
 /// reading. Asks again after 30 minutes, or 5 after a failure.
 pub fn weather(city: &str) -> (Option<Result<Weather, String>>, u64) {
-    let key = city.trim().to_lowercase();
+    let city = city.trim();
+    let lang = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { "zh" } else { "en" };
     let gen = WEATHER_GEN.load(Ordering::Relaxed);
-    if key.is_empty() {
+    if city.is_empty() {
         return (None, gen);
     }
+    let key = format!("{lang}:{}", city.to_lowercase());
     let cur = WEATHER.lock().unwrap().as_ref().and_then(|m| m.get(&key).cloned());
     let stale = cur.as_ref().is_none_or(|(at, r)| at.elapsed() > Duration::from_secs(if r.is_ok() { 1800 } else { 300 }));
     if stale && !PAUSED.load(Ordering::Relaxed) {
         let mut busy = WEATHER_BUSY.lock().unwrap();
         if !busy.contains(&key) {
             busy.push(key.clone());
-            let city = city.trim().to_string();
+            let city = city.to_string();
             let _ = std::thread::Builder::new().name("widget-weather".into()).spawn(move || {
-                let r = fetch_weather(&city);
+                let r = fetch_weather(&city, lang);
                 WEATHER.lock().unwrap().get_or_insert_with(HashMap::new).insert(key.clone(), (Instant::now(), r));
                 WEATHER_BUSY.lock().unwrap().retain(|k| *k != key);
                 WEATHER_GEN.fetch_add(1, Ordering::Relaxed);
@@ -330,7 +332,12 @@ pub fn edit_file(path: &str, first: &str) {
     crate::shell::launch(path);
 }
 
-pub const TASKS_HEADER: &str = "# One task per line. Tick them on the desktop widget; MacDock unticks them every morning.\r\n";
+pub fn tasks_header() -> &'static str {
+    if crate::i18n::lang() == crate::i18n::Lang::ZhCn {
+        return "# 每行填写一项任务。可在桌面小组件中勾选完成，每天早晨会自动取消勾选。\r\n";
+    }
+    "# One task per line. Tick them on the desktop widget; MacDock unticks them every morning.\r\n"
+}
 
 /// One task line: "[x] Walk" is done, "[ ] Walk", "- Walk" and "Walk" are not; empty and "#" lines are not tasks.
 fn parse_task(line: &str) -> Option<(bool, &str)> {
@@ -437,7 +444,7 @@ mod tests {
     #[test]
     #[ignore]
     fn weather_live() {
-        let w = fetch_weather("Tangerang").unwrap();
+        let w = fetch_weather("Tangerang", "en").unwrap();
         println!("{w:?}");
         assert!(w.temp > -60.0 && w.temp < 60.0);
     }

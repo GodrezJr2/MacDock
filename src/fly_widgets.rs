@@ -188,7 +188,8 @@ impl EditWidgets {
                 let over = ui.hit(id + 1 + k as u32, bx, ry + 7.0, cw, ROW_H - 14.0);
                 let lit = tile.size == *sz;
                 ui.fill(bx, ry + 7.0, cw, ROW_H - 14.0, 5.0, if lit { white(0x5C) } else if over { white(0x26) } else { white(0x14) });
-                let l = &sz.name()[..1];
+                let label = t(sz.name());
+                let l = &label[..label.chars().next().unwrap().len_utf8()];
                 let lw = ui.text_w(l, 11.5, 600);
                 ui.text_mid(bx + (cw - lw) / 2.0, ry + ROW_H / 2.0, l, 11.5, 600, white(if lit { 0xFF } else { 0xA0 }), 0.0);
             }
@@ -410,7 +411,7 @@ impl Content for EditWidgets {
             }
             ID_NOTEPAD => {
                 match self.sel.and_then(|i| self.cfg.tiles.get(i)).map(|t| t.kind.as_str()) {
-                    Some("tasks") => widget_data::edit_file(&widget_data::tasks_path(), widget_data::TASKS_HEADER),
+                    Some("tasks") => widget_data::edit_file(&widget_data::tasks_path(), widget_data::tasks_header()),
                     Some("notes") => widget_data::edit_file(&widget_data::notes_path(), ""),
                     _ => {}
                 }
@@ -564,5 +565,10 @@ mod tests {
         e.edit = Some((1, "12-2".into()));
         let (w, h, px) = crate::flyout::snapshot(&mut e, 1.5);
         assert!(crate::gfx::save_png("target/edit_widgets.png", w, h, &px));
+        crate::i18n::set("zh-CN");
+        e.cfg.tiles[4].text.clear();
+        let (w, h, px) = crate::flyout::snapshot(&mut e, 1.5);
+        crate::i18n::set("en");
+        assert!(crate::gfx::save_png("target/edit_widgets_zh.png", w, h, &px));
     }
 }
