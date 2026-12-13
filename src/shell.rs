@@ -579,6 +579,29 @@ fn split_command(cmd: &str) -> Option<(String, String)> {
     (!exe.is_empty()).then(|| (exe.to_string(), cmd[end..].trim().to_string()))
 }
 
+/// One argument for a Windows command line, in quotes, written so the program reads back exactly `s`
+/// (CommandLineToArgvW rules, which Chromium, Firefox and the C runtime all follow): a `"` inside becomes `\"`,
+/// and backslashes are doubled only where a `"` follows them. A profile name with a `"` in it (from a shortcut or a
+/// window's relaunch command) can then not end the argument early and add switches of its own.
+fn quote_arg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut slashes = 0;
+    for c in s.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        // backslashes are taken literally unless a quote comes after them
+        out.push_str(&"\\".repeat(if c == '"' { 2 * slashes + 1 } else { slashes }));
+        out.push(c);
+        slashes = 0;
+    }
+    out.push_str(&"\\".repeat(2 * slashes)); // the closing quote follows them
+    out.push('"');
+    out
+}
+
 fn run(exe: &str, args: &str) {
     unsafe {
         let (open, e, a) = (wide("open"), wide(exe), wide(args));
@@ -605,7 +628,7 @@ pub fn new_window_plan(exe: Option<&str>, launch: Option<&str>, relaunch: Option
     let web_app = relaunch.is_some_and(|r| r.contains("--app-id=") || r.contains("--app="));
     if let Some((e, sw)) = exe.filter(|_| !web_app).and_then(|e| new_window_switch(e).map(|sw| (e, sw))) {
         let args = match profile.map(String::from).or_else(|| relaunch.and_then(profile_directory)) {
-            Some(p) => format!("{sw} --profile-directory=\"{p}\""),
+            Some(p) => format!("{sw} --profile-directory={}", quote_arg(&p)),
             None => sw.to_string(),
         };
         return Some(NewWindow::Switch(e.to_string(), args));
@@ -649,6 +672,30 @@ mod new_window_tests {
         assert_eq!(new_window_plan(Some(code), None, None, None), Some(NewWindow::Switch(code.into(), "--new-window".into())));
         let fx = r"C:\Program Files\Mozilla Firefox\firefox.exe";
         assert_eq!(new_window_plan(Some(fx), None, None, None), Some(NewWindow::Switch(fx.into(), "-new-window".into())));
+    }
+
+    /// What the started program gets as its arguments, as Windows splits the command line.
+    fn argv(cmd: &str) -> Vec<String> {
+        let w: Vec<u16> = cmd.encode_utf16().chain([0]).collect();
+        let mut n = 0;
+        unsafe {
+            let v = windows::Win32::UI::Shell::CommandLineToArgvW(PCWSTR(w.as_ptr()), &mut n);
+            assert!(!v.is_null());
+            (0..n as usize).map(|i| (*v.add(i)).to_string().unwrap()).collect() // a few bytes left to the test's end
+        }
+    }
+
+    #[test]
+    fn the_profile_name_stays_one_argument() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        for p in ["Profile 1", "Default", r#"x" --remote-debugging-port=9222 "y"#, r"ends in a backslash\", r#"a\"b"#, r"C:\a\\b c", ""] {
+            let Some(NewWindow::Switch(_, args)) = new_window_plan(Some(chrome), None, None, Some(p)) else { panic!("{p:?}") };
+            assert_eq!(argv(&format!("\"{chrome}\" {args}"))[1..], ["--new-window".to_string(), format!("--profile-directory={p}")], "{p:?}");
+        }
+        assert_eq!(quote_arg("Profile 1"), r#""Profile 1""#);
+        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_arg(r"a\"), r#""a\\""#);
+        assert_eq!(quote_arg(r"a\b"), r#""a\b""#);
     }
 
     #[test]
