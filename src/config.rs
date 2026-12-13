@@ -151,6 +151,12 @@ impl Config {
 }
 
 pub fn dir() -> String {
+    // A test build keeps to a folder of its own: Config::from_value saves a config that has no AppsInDock yet, so
+    // a round-trip test would otherwise replace the config.json of whoever runs `cargo test`, and the dock they
+    // have running would pick that up (seen.json, the logs and the widget notes live here too).
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("macdock-test-{}", std::process::id())).to_string_lossy().into_owned();
+    }
     format!("{}\\MacDock", std::env::var("APPDATA").unwrap_or_default())
 }
 
@@ -575,6 +581,13 @@ mod tests {
         // a value this build does not know falls back to the default instead of breaking the hover
         let odd = Config::from_value(Some(json!({ "WindowPreview": "grid", "AppsInDock": true }))).unwrap();
         assert_eq!(odd.window_preview, "fan");
+    }
+
+    #[test]
+    fn tests_never_write_the_real_config() {
+        let real = format!("{}\\MacDock", std::env::var("APPDATA").unwrap_or_default()).to_ascii_lowercase();
+        assert!(!dir().to_ascii_lowercase().starts_with(&real));
+        assert!(path().starts_with(&dir()));
     }
 
     #[test]
