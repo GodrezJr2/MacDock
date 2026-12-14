@@ -6,6 +6,11 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- A new dock starts with the apps pinned to the Windows taskbar, in the same order (Store apps included), instead of
+  a fixed list; the old defaults are used only when nothing is pinned. Settings → Dock → "Add Apps Pinned to the
+  Taskbar" adds them to an existing dock, skipping the ones already in it.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

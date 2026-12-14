@@ -42,7 +42,7 @@ pub fn eq_ic(a: &str, b: &str) -> bool {
 
 // ------------------------------------------------------------------ property stores
 
-fn read_string(ps: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+pub(crate) fn read_string(ps: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let pv = ps.GetValue(key).ok()?;
         let s = BSTR::try_from(&pv).ok()?.to_string();
