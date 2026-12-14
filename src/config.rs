@@ -284,6 +284,11 @@ impl Config {
     pub fn load() -> Config {
         let Some(c) = Self::from_value(std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())) else {
             let mut c = Config::default();
+            // a new dock starts with the apps already pinned to the taskbar; the defaults only if there are none
+            let pins = crate::taskbar_pins::pinned();
+            if !pins.is_empty() {
+                c.pinned = crate::taskbar_pins::with_apps_item(pins);
+            }
             c.extra.insert("AppsInDock".into(), Value::Bool(true));
             c.save();
             return c;

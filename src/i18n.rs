@@ -329,6 +329,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Wrong password." => "Kata sandi salah.",
         "Not connected · using Ethernet" => "Tidak terhubung · memakai Ethernet",
         "Open config.json" => "Buka config.json",
+        "Add Apps Pinned to the Taskbar" => "Tambahkan Aplikasi yang Disematkan di Taskbar",
         // Christmas
         "Christmas theme" => "Tema Natal",
         "December" => "Desember",
@@ -505,6 +506,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Windows key opens Spotlight" => "按 Windows 键打开聚焦搜索",
         "Reset Animations" => "重置动画",
         "Open config.json" => "打开 config.json",
+        "Add Apps Pinned to the Taskbar" => "添加固定在任务栏上的应用",
         "On" => "开启",
         "Bluetooth" => "蓝牙",
         "Unavailable" => "不可用",

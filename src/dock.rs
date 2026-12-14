@@ -1400,6 +1400,24 @@ impl Dock {
         self.wake();
     }
 
+    /// Keep several apps at once, at the end of the pinned ones; those already in the dock are skipped.
+    /// Returns how many were added.
+    pub fn pin_all(&mut self, specs: &[String]) -> usize {
+        let before = self.cfg.pinned.len();
+        for s in specs {
+            if !self.cfg.pinned.iter().any(|p| eq_ic(p, s)) {
+                self.cfg.pinned.push(s.clone());
+            }
+        }
+        let added = self.cfg.pinned.len() - before;
+        if added > 0 {
+            self.persist();
+            self.refresh(true);
+            self.wake();
+        }
+        added
+    }
+
     fn keep(&mut self, i: usize) {
         let Some(l) = self.items[i].launch.clone() else { return };
         self.cfg.pinned.push(l);

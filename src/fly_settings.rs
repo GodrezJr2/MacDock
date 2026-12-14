@@ -77,6 +77,8 @@ pub enum Change {
     Open,
     /// the Edit Widgets window, with this tile picked (usize::MAX: none)
     EditWidgets(usize),
+    /// keep the apps pinned to the Windows taskbar in the dock too
+    AddTaskbarPins,
 }
 
 const STYLES: [&str; 2] = ["apps", "classic"];
@@ -257,6 +259,7 @@ const ID_CONFIG: u32 = 101;
 const ID_RESET: u32 = 102;
 const ID_RESET_ALL: u32 = 103;
 const ID_WIDGETS: u32 = 104;
+const ID_TASKBAR_PINS: u32 = 105;
 const ID_CLOSE: u32 = 110;
 const ID_MIN: u32 = 111;
 const ID_ZOOM: u32 = 112;
@@ -780,6 +783,10 @@ impl Content for Settings {
         }
         let bw = (pw - 10.0) / 2.0;
         match self.pane {
+            0 => {
+                button(ui, ID_TASKBAR_PINS, x, y, pw, t("Add Apps Pinned to the Taskbar"), false);
+                y += 40.0;
+            }
             3 => {
                 button(ui, ID_WIDGETS, x, y, pw, t("Edit Widgets…"), false);
                 y += 40.0;
@@ -888,6 +895,7 @@ impl Content for Settings {
             _ if (ID_PANE..ID_PANE + PANES.len() as u32).contains(&id) => self.pane = (id - ID_PANE) as usize,
             ID_CONFIG => push(Ev::Settings(Change::OpenConfig)),
             ID_WIDGETS => push(Ev::Settings(Change::EditWidgets(usize::MAX))),
+            ID_TASKBAR_PINS => push(Ev::Settings(Change::AddTaskbarPins)),
             ID_RESET => {
                 reset_animations(&mut self.cfg);
                 push(Ev::Settings(Change::ResetAnimations));

@@ -39,6 +39,7 @@ mod snow;
 mod switcher;
 mod sysctl;
 mod taskbar;
+mod taskbar_pins;
 mod tile;
 mod tray;
 mod update;
@@ -358,6 +359,10 @@ impl App {
             Change::Restart => {
                 restart();
                 return false;
+            }
+            Change::AddTaskbarPins => {
+                self.dock.pin_all(&taskbar_pins::pinned());
+                return true;
             }
             Change::OpenConfig => {
                 shell::launch(&config::path());
