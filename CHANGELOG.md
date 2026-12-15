@@ -6,6 +6,17 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Dock → "Dock position screen" (`DockPosition`, default `"bottom"`): Left, Bottom or Right.
+  A side dock stacks its icons vertically and magnifies them toward the middle of the screen. The menu bar stays on top.
+  Auto-hide and full-screen reveal slide off that edge. The genie, window fan, and previews open inward.
+  The wireless-battery tile stays a wide chip on the bottom dock and becomes one square icon on a side dock.
+
+### Fixed
+
+- On a side dock the battery tile's own glass chip hung out of the plate's rounded end. The square now sits on the dock's glass, and the end icons stay inside the cap.
+- A left dock's glass stopped partway through auto-hide. Every position past the left edge shared one cache key, so the plate stayed on screen while the icons slid off.
+
 ## [0.8.2] - 2026-12-15
 
 ### Added
