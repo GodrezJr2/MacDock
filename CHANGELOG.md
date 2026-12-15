@@ -6,6 +6,10 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+Window picker, new windows from the dock and the full-screen options, from @sayfsaleem in #14.
+
 ### Added
 - The dock can come up over full-screen apps (`FullscreenReveal`, off by default: Settings → Dock → "Show dock
   over full-screen apps"). With it on and a browser in F11, a full-screen video or a borderless game in front,
@@ -457,7 +461,8 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/GodrezJr2/MacDock/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/GodrezJr2/MacDock/compare/v0.7.0...v0.7.1
