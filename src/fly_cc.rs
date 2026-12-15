@@ -30,6 +30,8 @@ const ID_PLAY: u32 = 11;
 const ID_NEXT: u32 = 12;
 const ID_DISPLAY_TEXT: u32 = 13;
 const ID_SOUND_TEXT: u32 = 14;
+const ID_SAVER_DOT: u32 = 15;
+const ID_SAVER_TEXT: u32 = 16;
 const ID_BACK: u32 = 20;
 const ID_FOOTER: u32 = 21;
 /// detail pages: power modes, output devices, monitor sliders, paired Bluetooth devices
@@ -80,6 +82,8 @@ struct State {
     media: Option<Media>,
     /// Energy Saver holding the power mode, once read on the worker
     saver: Option<bool>,
+    /// Energy Saver's own on/off switch as Windows reports it; None on a machine without one (no tile)
+    saver_tile: Option<bool>,
     /// external monitors with DDC/CI brightness (None: not read yet)
     monitors: Option<Vec<sysctl::Monitor>>,
     /// playback devices, read when the Sound page opens
@@ -304,7 +308,12 @@ impl Content for ControlCenter {
             }
             let saver = sysctl::power_saver();
             LAST_SAVER.store(saver, std::sync::atomic::Ordering::Relaxed);
-            st.lock().unwrap().saver = Some(saver);
+            let tile = sysctl::energy_saver_on();
+            {
+                let mut s = st.lock().unwrap();
+                s.saver = Some(saver);
+                s.saver_tile = tile;
+            }
             read_media(st);
             let bt = sysctl::bluetooth().map(|r| r.State().is_ok_and(|x| x == windows::Devices::Radios::RadioState::On));
             {
@@ -457,6 +466,8 @@ impl Content for ControlCenter {
                     st.lock().unwrap().saver = Some(saver);
                 });
             }
+            // Windows has no supported call that switches Energy Saver on or off, so the tile opens its page
+            ID_SAVER_DOT | ID_SAVER_TEXT => return Cmd::Launch("ms-settings:batterysaver".into()),
             ID_PREV | ID_PLAY | ID_NEXT => self.media_cmd(id),
             _ => {}
         }
@@ -509,6 +520,15 @@ impl ControlCenter {
         };
         toggle(ui, rx + 10.0, th + 8.0 + 10.0, col - 20.0, pg, crate::i18n::t("Power Mode"), &power_sub, self.power != 1 || saver, ID_POWER_DOT, ID_POWER_TEXT);
         let mut y = right_h + 8.0;
+
+        // Energy Saver: a full-width row, only on machines that have one (laptops)
+        if let Some(on) = st.saver_tile {
+            let h = 10.0 + 32.0 + 10.0;
+            tile(ui, 0.0, y, w, h);
+            let state = if on { crate::i18n::t("On") } else { crate::i18n::t("Off") };
+            toggle(ui, 10.0, y + 10.0, w - 20.0, '\u{EC0A}', crate::i18n::t("Energy Saver"), state, on, ID_SAVER_DOT, ID_SAVER_TEXT);
+            y += h + 8.0;
+        }
 
         // display and sound
         let title_h = ui.line_h(12.5, 600);

@@ -6,6 +6,10 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Control Center shows an Energy Saver tile on laptops, lit while Windows has it on (#26). Clicking it opens
+  Settings → Energy saver: Windows has no supported call to switch it from code, so the tile does not toggle it.
+
 ### Fixed
 - On a network that needs a web sign-in (hotel or campus Wi-Fi), the Wi-Fi flyout now shows "Sign in to this network" under the joined network, which opens the sign-in page and closes the flyout (#27).
 

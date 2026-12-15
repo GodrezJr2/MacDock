@@ -222,6 +222,18 @@ pub fn power_saver() -> bool {
     overlay(b"PowerGetEffectiveOverlayScheme\0") == Some(0) && power_mode() != 0
 }
 
+/// Energy Saver as Windows reports it (WinRT PowerManager, read only): None where the machine has no Energy Saver
+/// (desktops report Disabled), else whether it is on. Setting it has no supported API: powrprof only sets the
+/// power mode, and the saver engages itself from the battery level. So the tile opens Settings instead.
+pub fn energy_saver_on() -> Option<bool> {
+    use windows::System::Power::{EnergySaverStatus, PowerManager};
+    match PowerManager::EnergySaverStatus().ok()? {
+        EnergySaverStatus::On => Some(true),
+        EnergySaverStatus::Off => Some(false),
+        _ => None,
+    }
+}
+
 pub fn set_power_mode(i: usize) {
     let Some(f) = powrprof(b"PowerSetActiveOverlayScheme\0") else { return };
     // the GUID goes by value; on x64 a 16-byte struct is passed by pointer, same as *const GUID
