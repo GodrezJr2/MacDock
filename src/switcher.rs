@@ -687,11 +687,19 @@ impl Switcher {
         if n < 2 {
             return;
         }
-        let i = cycle.iter().position(|&h| h == fg).unwrap_or(0);
-        let next = if back { cycle[(i + n - 1) % n] } else { cycle[(i + 1) % n] };
+        // `cycle` is in Z-order with the window in front first. Forward brings up the one at the back of the app's
+        // windows (A B C -> C A B -> B C A), so each press reaches a window not seen yet; picking the second one
+        // would only swap the top two. Backwards brings up the second one and sends the front one behind the
+        // others, which undoes a forward step.
+        let next = if back { cycle[1] } else { cycle[n - 1] };
         // Alt is still down: the dummy key says it was used for a shortcut, so the app's menu bar stays shut on release
         dummy_key();
         shell::activate(next);
+        if back {
+            unsafe {
+                let _ = SetWindowPos(fg, cycle[n - 1], 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 
     fn quit_selected(&mut self) {
