@@ -212,7 +212,7 @@ fn log_cards(wins: &[(isize, String)], pics: &[Option<Pixmap>]) {
 }
 
 /// Cut a title to fit room px, with an ellipsis.
-fn fit(title: &str, font: Font, room: f32) -> String {
+pub(crate) fn fit(title: &str, font: Font, room: f32) -> String {
     if gfx::measure(title, font).0 as f32 <= room {
         return title.to_string();
     }

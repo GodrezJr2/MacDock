@@ -426,6 +426,8 @@ pub struct MenuBar {
     screen_h: f64,
     appbar: bool,
     hidden: bool,
+    /// up over a full-screen app: drawn on a dark strip of its own (see set_over_app)
+    over_app: bool,
     tray: bool,
     ai: bool,
     battery_pct: bool,
@@ -463,7 +465,7 @@ impl MenuBar {
         let n = read_net();
         watch_net();
         MenuBar {
-            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, tray, battery_pct,
+            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
             ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
@@ -553,6 +555,18 @@ impl MenuBar {
                 crate::taskbar::appbar_message(ABM_REMOVE, &mut d);
             }
             self.appbar = false;
+        }
+    }
+
+    /// The bar is up over a full-screen app (MenuBarFullscreen) instead of over the wallpaper. Its content normally
+    /// sits straight on the wallpaper, black or white to suit it; over an app that would be black text on a dark
+    /// video one moment and white on a bright page the next. So there it gets a dark strip of its own and white
+    /// content, like the macOS menu bar over a full-screen app.
+    pub fn set_over_app(&mut self, on: bool) {
+        if on != self.over_app {
+            self.over_app = on;
+            self.dirty = true;
+            self.render();
         }
     }
 
@@ -761,7 +775,8 @@ impl MenuBar {
         if !self.solid_opt || self.hidden {
             return;
         }
-        let covered = unsafe { covers_bar(self.px(H)) };
+        // a full-screen window covers the bar too, but there the bar has its dark strip instead (set_over_app)
+        let covered = !self.over_app && unsafe { covers_bar(self.px(H)) };
         self.set_covered(covered);
         self.render();
     }
@@ -1240,16 +1255,23 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             self.surface = Surface::new(w, h);
         }
         let dpi = self.dpi as f32;
-        // the content colour: white over the wallpaper, or the opposite of the solid colour once it is mostly solid
-        let text_dark = if self.solid_mix >= 0.5 { !self.solid_dark } else { self.dark_text };
+        // the content colour: white over the wallpaper, or the opposite of the solid colour once it is mostly solid;
+        // always white on the dark strip over a full-screen app
+        let text_dark = !self.over_app && if self.solid_mix >= 0.5 { !self.solid_dark } else { self.dark_text };
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
-        pm.fill(Color::from_rgba8(0, 0, 0, 1));
-        if self.solid_mix > 0.0 {
-            // a maximized window under the bar: a solid bar fades in over it, dark or light by the system theme
-            let v = if self.solid_dark { 30 } else { 246 };
-            pm.fill(Color::from_rgba8(v, v, v, (self.solid_mix * 255.0).round().max(1.0) as u8));
+        if self.over_app {
+            // over a full-screen app: a dark strip of its own, so the content reads whatever the app shows under it
+            // (it takes the place of the solid bar: poll_covered leaves that off there)
+            pm.fill(Color::from_rgba8(0x1E, 0x1C, 0x1C, 0xEB));
+        } else {
+            pm.fill(Color::from_rgba8(0, 0, 0, 1));
+            if self.solid_mix > 0.0 {
+                // a maximized window under the bar: a solid bar fades in over it, dark or light by the system theme
+                let v = if self.solid_dark { 30 } else { 246 };
+                pm.fill(Color::from_rgba8(v, v, v, (self.solid_mix * 255.0).round().max(1.0) as u8));
+            }
         }
         let mut content = Pixmap::new(w, h).unwrap();
         for (i, s) in self.slots.iter().enumerate() {

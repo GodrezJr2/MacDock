@@ -64,6 +64,12 @@ pub enum Key {
     Snow,
     /// the menu bar goes solid while a maximized window is under it
     MenuBarSolid,
+    FullscreenReveal,
+    /// 0 the fan of cards, 1 the picker (live previews)
+    WindowPreview,
+    WindowDots,
+    ClickCycles,
+    MenuBarFullscreen,
 }
 
 pub enum Change {
@@ -83,8 +89,10 @@ const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
 const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
+const PREVIEWS: [&str; 2] = ["fan", "picker"];
+const PREVIEW_NAMES: [&str; 2] = ["Fan", "Previews"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
-const CHOICES: [Key; 4] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor];
+const CHOICES: [Key; 5] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor, Key::WindowPreview];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
 const TINT_COLOR_NAMES: [&str; 6] = ["Blue", "Purple", "Pink", "Orange", "Green", "Custom…"];
 /// Tint colour option that opens the Windows colour picker (any colour)
@@ -146,6 +154,16 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.seasonal = s.into();
             return changed;
         }
+        Key::WindowPreview => {
+            let p = PREVIEWS[(v.round() as usize).min(PREVIEWS.len() - 1)];
+            let changed = c.window_preview != p;
+            c.window_preview = p.into();
+            return changed;
+        }
+        Key::FullscreenReveal => Some(&mut c.fullscreen_reveal),
+        Key::WindowDots => Some(&mut c.window_dots),
+        Key::ClickCycles => Some(&mut c.click_cycles),
+        Key::MenuBarFullscreen => Some(&mut c.menu_bar_fullscreen),
         Key::DockTint => {
             let s = config::TINTS[(v.round() as usize).min(config::TINTS.len() - 1)];
             let changed = c.dock_tint != s;
@@ -285,8 +303,9 @@ const PANES: [(&str, char, (u8, u8, u8)); 6] = [
 ];
 const ID_PANE: u32 = 120; // 120 + page
 const SIDE_W: f32 = 168.0;
-/// every page gets the same height, so the window doesn't jump when switching
-const PANE_H: f32 = 520.0;
+/// every page gets the same height, so the window doesn't jump when switching: the tallest, the Dock page with
+/// "Windows on hover" showing, fits
+const PANE_H: f32 = 604.0;
 
 /// A page's groups: (title, rows); rows that do nothing in the current setup are left out.
 fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
@@ -298,14 +317,21 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
                 Row::Slider(Key::DockGap, "Distance from the screen edge", config::DOCK_GAP.0, config::DOCK_GAP.1),
             ]));
-            v.push(("", vec![
+            let mut dock = vec![
                 Row::Switch(Key::AutoHide, "Automatically hide the dock"),
+                Row::Switch(Key::FullscreenReveal, "Show dock over full-screen apps"),
                 Row::Switch(Key::Recents, "Show recent apps"),
-                Row::Switch(Key::WindowFan, "Fan out windows on hover"),
+                Row::Switch(Key::WindowFan, "Show an app's windows on hover"),
+            ];
+            if c.window_fan { dock.push(Row::Choice(Key::WindowPreview, "Windows on hover", &PREVIEW_NAMES)); }
+            dock.extend([
+                Row::Switch(Key::WindowDots, "A dot for each window"),
+                Row::Switch(Key::ClickCycles, "Click cycles through an app's windows"),
                 Row::Switch(Key::Downloads, "Show Downloads stack"),
                 Row::Switch(Key::Batteries, "Wireless device batteries"),
                 Row::Switch(Key::Badges, "Notification badges"),
-            ]));
+            ]);
+            v.push(("", dock));
         }
         1 => {
             let mut glass = vec![
@@ -329,6 +355,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
                 if c.ai_usage { bar.push(Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login")); }
                 bar.push(Row::Switch(Key::MenuBarSolid, "Solid menu bar when a window is maximized"));
+                bar.push(Row::Switch(Key::MenuBarFullscreen, "Menu bar over full-screen apps"));
             }
             v.push(("", bar));
             v.push(("", vec![Row::Switch(Key::HideTaskbar, "Hide the Windows taskbar")]));
@@ -605,6 +632,11 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Language => LANGUAGES.iter().position(|&(code, _)| code == c.language).unwrap_or(0) as f64,
         Key::LaunchpadStyle => STYLES.iter().position(|l| *l == c.launchpad_style).unwrap_or(0) as f64,
         Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
+        Key::WindowPreview => PREVIEWS.iter().position(|l| *l == c.window_preview).unwrap_or(0) as f64,
+        Key::FullscreenReveal => b(c.fullscreen_reveal),
+        Key::WindowDots => b(c.window_dots),
+        Key::ClickCycles => b(c.click_cycles),
+        Key::MenuBarFullscreen => b(c.menu_bar_fullscreen),
         Key::DockTint => config::TINTS.iter().position(|l| *l == c.dock_tint).unwrap_or(0) as f64,
         // a #RRGGBB from config.json highlights none of the named ones
         Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
@@ -643,12 +675,13 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 39] = [
+const ALL: [Key; 44] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::MenuBarSolid,
+    Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
 fn id_of(k: Key) -> u32 {

@@ -89,6 +89,23 @@ pub struct Config {
     pub interface_font: String,
     /// All apps: "apps" (the macOS 26 Apps window, the default) or "classic" (the full-screen Launchpad).
     pub launchpad_style: String,
+    /// While a full-screen app is in front (a browser in F11, a video, a borderless game), resting the pointer on
+    /// the bottom edge slides the dock up over it, as on macOS. Off (the default): the dock stays away until that
+    /// app leaves.
+    pub fullscreen_reveal: bool,
+    /// What hovering an app with several windows shows: "fan" (the hand of cards, the default) or "picker" (a row
+    /// of live previews with titles and close buttons).
+    pub window_preview: String,
+    /// An app with two windows gets two running dots, with three or more three (off, the default: always one, as
+    /// on macOS).
+    pub window_dots: bool,
+    /// Clicking the icon of the app in front goes to its next window when it has several (off, the default: the
+    /// click minimizes them all, as it does for an app with one window).
+    pub click_cycles: bool,
+    /// The menu bar stays where it is, on top, while a full-screen app is in front (off, the default: it goes
+    /// away with the dock until that app leaves). Exclusive full screen, which nothing can be drawn over, still
+    /// sends it away.
+    pub menu_bar_fullscreen: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
@@ -134,6 +151,12 @@ impl Config {
 }
 
 pub fn dir() -> String {
+    // A test build keeps to a folder of its own: Config::from_value saves a config that has no AppsInDock yet, so
+    // a round-trip test would otherwise replace the config.json of whoever runs `cargo test`, and the dock they
+    // have running would pick that up (seen.json, the logs and the widget notes live here too).
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("macdock-test-{}", std::process::id())).to_string_lossy().into_owned();
+    }
     format!("{}\\MacDock", std::env::var("APPDATA").unwrap_or_default())
 }
 
@@ -265,6 +288,12 @@ impl Default for Config {
             language: "auto".into(),
             interface_font: "auto".into(),
             launchpad_style: "apps".into(),
+            // the window and full-screen options are opt in: an upgraded dock acts as it did until they are turned on
+            fullscreen_reveal: false,
+            window_preview: "fan".into(),
+            window_dots: false,
+            click_cycles: false,
+            menu_bar_fullscreen: false, // a full-screen video keeps the whole screen unless asked
             extra: Map::new(),
         }
     }
@@ -327,6 +356,10 @@ impl Config {
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
         b("LaunchBounce", &mut c.launch_bounce);
+        b("FullscreenReveal", &mut c.fullscreen_reveal);
+        b("WindowDots", &mut c.window_dots);
+        b("ClickCycles", &mut c.click_cycles);
+        b("MenuBarFullscreen", &mut c.menu_bar_fullscreen);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -363,6 +396,11 @@ impl Config {
         if let Some(l) = v.remove("LaunchpadStyle").and_then(|x| x.as_str().map(String::from)) {
             if ["apps", "classic"].contains(&l.as_str()) {
                 c.launchpad_style = l;
+            }
+        }
+        if let Some(l) = v.remove("WindowPreview").and_then(|x| x.as_str().map(String::from)) {
+            if ["picker", "fan"].contains(&l.as_str()) {
+                c.window_preview = l;
             }
         }
         if let Some(Value::Array(r)) = v.remove("Recent") {
@@ -447,6 +485,11 @@ impl Config {
             "Language": self.language,
             "InterfaceFont": self.interface_font,
             "LaunchpadStyle": self.launchpad_style,
+            "FullscreenReveal": self.fullscreen_reveal,
+            "WindowPreview": self.window_preview,
+            "WindowDots": self.window_dots,
+            "ClickCycles": self.click_cycles,
+            "MenuBarFullscreen": self.menu_bar_fullscreen,
         });
         if let Value::Object(f) = fields {
             m.extend(f);
@@ -508,6 +551,44 @@ pub fn save_key(key: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_and_fullscreen_settings_default_off_and_round_trip() {
+        // a config written before these existed (every 0.8.0 one) gets the defaults, which keep the dock as it was,
+        // and keeps everything else
+        let old = Config::from_value(Some(json!({ "AutoHide": true, "IconSize": 48.0, "AppsInDock": true }))).unwrap();
+        assert!(!old.fullscreen_reveal && !old.window_dots && !old.click_cycles && !old.menu_bar_fullscreen);
+        assert_eq!(old.window_preview, "fan");
+        assert!(old.auto_hide);
+        assert_eq!(old.icon_size, 48.0);
+        let saved = old.to_value();
+        assert_eq!(saved["FullscreenReveal"], Value::Bool(false));
+        assert_eq!(saved["WindowDots"], Value::Bool(false));
+        assert_eq!(saved["ClickCycles"], Value::Bool(false));
+        assert_eq!(saved["MenuBarFullscreen"], Value::Bool(false));
+        assert_eq!(saved["WindowPreview"], Value::String("fan".into()));
+
+        // each one turned on survives a save and a load
+        let set = Config::from_value(Some(json!({
+            "FullscreenReveal": true, "WindowPreview": "picker", "WindowDots": true, "ClickCycles": true,
+            "MenuBarFullscreen": true, "AppsInDock": true,
+        }))).unwrap();
+        assert!(set.fullscreen_reveal && set.window_dots && set.click_cycles && set.menu_bar_fullscreen);
+        assert_eq!(set.window_preview, "picker");
+        let again = Config::from_value(Some(set.to_value())).unwrap();
+        assert!(again.fullscreen_reveal && again.window_dots && again.click_cycles && again.menu_bar_fullscreen);
+        assert_eq!(again.window_preview, "picker");
+        // a value this build does not know falls back to the default instead of breaking the hover
+        let odd = Config::from_value(Some(json!({ "WindowPreview": "grid", "AppsInDock": true }))).unwrap();
+        assert_eq!(odd.window_preview, "fan");
+    }
+
+    #[test]
+    fn tests_never_write_the_real_config() {
+        let real = format!("{}\\MacDock", std::env::var("APPDATA").unwrap_or_default()).to_ascii_lowercase();
+        assert!(!dir().to_ascii_lowercase().starts_with(&real));
+        assert!(path().starts_with(&dir()));
+    }
 
     #[test]
     fn interface_font_round_trips() {

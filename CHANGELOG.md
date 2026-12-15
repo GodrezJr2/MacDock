@@ -6,6 +6,45 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- The dock can come up over full-screen apps (`FullscreenReveal`, off by default: Settings → Dock → "Show dock
+  over full-screen apps"). With it on and a browser in F11, a full-screen video or a borderless game in front,
+  resting the pointer on the bottom edge of that screen for a quarter of a second slides the dock up over it, and
+  it slides away again once the pointer has left it (after the usual hide delay). The app keeps the focus, the
+  menu bar stays away, and the dock's window is only on screen while it is up. It does not come up over exclusive
+  full screen (a Direct3D game that owns the display: nothing can be drawn there), while a mouse button is held (a
+  drag that ends on the edge), or while the app has hidden or confined the pointer. With it off, a full-screen
+  window in front hides the dock as before.
+- A window picker, as an option next to the fan of cards (Settings → Dock → "Windows on hover", `WindowPreview`
+  = `"picker"`; the fan stays the default): resting on an app with two or more windows shows them in a row above
+  its icon, in the dock's dark glass. Each has its title and a live picture drawn by Windows itself (a video keeps
+  playing in it; a minimized window shows the picture taken when it went into the dock). A click brings that
+  window up, out of the icon with the genie if it was minimized; the × that shows on the one under the pointer, or
+  a middle click, closes just that window and the row closes up, the picker staying open for the next one while
+  the pointer rests where it was. Windows keep their place in the row from one look to the next.
+- New windows from the dock: a middle click or Shift+click on a running app, or New Window in its menu, opens
+  another window. Browsers and editors get their own switch for it (`--new-window`, in the same browser profile),
+  an app that names a relaunch command is started with that, and everything else (Explorer, packaged apps) is
+  started again. An app that only ever has one window just comes to the front.
+- An app's menu has Show All Windows (those on screen come forward, minimized ones come out of the icon),
+  Minimize All and Close All Windows when it has two or more. Close All Windows asks first when the app has three
+  or more windows.
+- Settings → Dock → "Click cycles through an app's windows" (`ClickCycles`, off by default): with it on,
+  clicking the icon of the app in front goes to its next window when it has several, round and round, instead of
+  minimizing them all (Minimize All is in the menu). An app with one window minimizes on a click either way.
+- Settings → Dock → "A dot for each window" (`WindowDots`, off by default): a running dot per window, up to three,
+  which move apart as a window opens.
+- The menu bar can stay visible, on top, while a full-screen app is in front (a browser in F11, a full-screen
+  video), instead of going away with the dock: Settings → Menu Bar → "Menu bar over full-screen apps"
+  (`MenuBarFullscreen`, off by default). There it is drawn on a dark strip of its own with white content:
+  straight on the app, as it sits on the wallpaper, its text would be black on a dark video one moment and white
+  on a bright page the next. A game in exclusive full screen still sends it away.
+- A folder can be pinned to the dock (its path in `Pinned`): it shows its folder icon, and a click opens it.
+
+### Changed
+- Leaving a full-screen app for another window brings dock and menu bar back at once (it took up to 3 seconds),
+  and opening the dock's menu or Settings while a full-screen app is behind them no longer counts as leaving it.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
