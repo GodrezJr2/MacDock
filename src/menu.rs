@@ -59,6 +59,9 @@ pub enum Anchor {
     Above(i32, i32),
     /// left edge at x, top at y (under a menu bar item)
     Below(i32, i32),
+    /// beside a side-dock icon: the near edge at x, vertically centred on y.
+    /// `rightward` opens to the right (a left dock); otherwise to the left.
+    Beside { x: i32, y: i32, rightward: bool },
 }
 
 const MARGIN: f64 = 14.0; // room for the shadow around the panel
@@ -224,6 +227,10 @@ fn track(owner: HWND, entries: &[Entry], at: Anchor, dpi: f64, from_bar: bool) -
         Anchor::Point(x, y) => (x - m, y - m),
         Anchor::Above(cx, bottom) => (cx - wpx / 2, bottom - hpx + m),
         Anchor::Below(left, top) => (left - m, top - m),
+        Anchor::Beside { x: edge, y, rightward } => {
+            let left = if rightward { edge - m } else { edge - wpx + m };
+            (left, y - hpx / 2)
+        }
     };
     unsafe {
         let mon = MonitorFromPoint(POINT { x: x + m, y: yy + m }, MONITOR_DEFAULTTONEAREST);

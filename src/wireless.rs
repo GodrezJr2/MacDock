@@ -897,22 +897,16 @@ fn pct_text(d: &Device) -> String {
     if d.known { format!("{}%", d.level) } else { "–".into() }
 }
 
-/// The Batteries dock widget, `px` tall, in MacDock's own Liquid Glass: a light frosted chip with a top-lit rim.
-/// No names, only what a glance needs: per device a ring in the level's colour around the device's glyph, then
-/// the percentage. A device that is connected but tells no level (an XInput dongle) shows just its ring.
-pub fn card(px: u32, devs: &[Device]) -> Option<Pixmap> {
-    let s = px as f32;
-    let segs = segments(s, devs);
-    let wf = (segs.iter().sum::<f32>() + s * PAD_K * 2.0).ceil();
-    let mut pm = Pixmap::new(wf as u32, px)?;
-    let inset = s * 0.02;
-    let body = gfx::rrect(inset, inset, wf - 2.0 * inset, s - 2.0 * inset, s * 0.26)?;
+/// Frosted chip the Batteries tile is drawn on. `h` is the icon size; the rim is brightest along the top.
+fn glass_chip(pm: &mut Pixmap, w: f32, h: f32) -> Option<()> {
+    let inset = h * 0.02;
+    let body = gfx::rrect(inset, inset, w - 2.0 * inset, h - 2.0 * inset, h * 0.26)?;
     pm.fill_path(&body, &paint((0x10, 0x14, 0x1C), 0x26), FillRule::Winding, Transform::identity(), None);
     let mut veil = Paint::default();
     veil.anti_alias = true;
     veil.shader = LinearGradient::new(
         Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, s),
+        Point::from_xy(0.0, h),
         vec![GradientStop::new(0.0, col((255, 255, 255), 0x5A)), GradientStop::new(0.55, col((255, 255, 255), 0x26)), GradientStop::new(1.0, col((255, 255, 255), 0x34))],
         SpreadMode::Pad,
         Transform::identity(),
@@ -922,12 +916,68 @@ pub fn card(px: u32, devs: &[Device]) -> Option<Pixmap> {
     rim.anti_alias = true;
     rim.shader = LinearGradient::new(
         Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, s),
+        Point::from_xy(0.0, h),
         vec![GradientStop::new(0.0, col((255, 255, 255), 0xE0)), GradientStop::new(0.4, col((255, 255, 255), 0x30)), GradientStop::new(1.0, col((255, 255, 255), 0x70))],
         SpreadMode::Pad,
         Transform::identity(),
     )?;
-    pm.stroke_path(&body, &rim, &Stroke { width: (s / 48.0).max(1.0), ..Default::default() }, Transform::identity(), None);
+    pm.stroke_path(&body, &rim, &Stroke { width: (h / 48.0).max(1.0), ..Default::default() }, Transform::identity(), None);
+    Some(())
+}
+
+/// Ring, glyph and charging bolt for one device. `rr` is the ring radius.
+fn draw_ring(pm: &mut Pixmap, d: &Device, cx: f32, cy: f32, rr: f32) -> Option<()> {
+    let w = rr * 0.2;
+    let r = rr - w / 2.0;
+    let track = PathBuilder::from_circle(cx, cy, r)?;
+    pm.stroke_path(&track, &paint((255, 255, 255), if d.known { 0x48 } else { 0x90 }), &Stroke { width: w, ..Default::default() }, Transform::identity(), None);
+    let v = if d.known { (d.level as f32 / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if v > 0.0 {
+        let (c, ca) = level_rgb(d);
+        arc(pm, cx, cy, r, 0.0, v * std::f32::consts::TAU, w, &paint(c, ca));
+    }
+    glyph(pm, d.kind.glyph(), rr * 0.95, (255, 255, 255), if d.asleep { 0x90 } else { 0xF2 }, cx, cy);
+    if d.charging {
+        glyph(pm, '\u{E945}', rr * 0.62, (0x30, 0xD1, 0x58), 0xFF, cx + rr * 0.78, cy - rr * 0.72);
+    }
+    Some(())
+}
+
+/// The device a side-dock square should show: the one closest to empty, else the first.
+fn square_device(devs: &[Device]) -> Option<&Device> {
+    devs.iter().filter(|d| d.known).min_by_key(|d| d.level).or(devs.first())
+}
+
+/// A square Batteries tile for a left or right dock. No chip of its own: the dock plate is the glass,
+/// and a second rounded rect was left hanging out of the plate's end caps.
+pub fn square(px: u32, devs: &[Device]) -> Option<Pixmap> {
+    let s = px as f32;
+    let mut pm = Pixmap::new(px, px)?;
+    let Some(d) = square_device(devs) else {
+        glyph(&mut pm, '\u{E83F}', s * 0.42, (255, 255, 255), 0xD0, s / 2.0, s / 2.0);
+        return Some(pm);
+    };
+    let show = d.known;
+    let cy = if show { s * 0.38 } else { s * 0.50 };
+    let rr = s * if show { 0.22 } else { 0.28 };
+    draw_ring(&mut pm, d, s / 2.0, cy, rr)?;
+    if show {
+        let t = pct_text(d);
+        let tw = gfx::measure(&t, text_px(&t, s * 0.20, 700)).0 as f32;
+        label_at(&mut pm, &t, s * 0.20, 700, if d.asleep { 0x98 } else { 0xFF }, (s - tw) / 2.0, cy + rr + s * 0.18, 0);
+    }
+    Some(pm)
+}
+
+/// The Batteries dock widget, `px` tall, in MacDock's own Liquid Glass: a light frosted chip with a top-lit rim.
+/// No names, only what a glance needs: per device a ring in the level's colour around the device's glyph, then
+/// the percentage. A device that is connected but tells no level (an XInput dongle) shows just its ring.
+pub fn card(px: u32, devs: &[Device]) -> Option<Pixmap> {
+    let s = px as f32;
+    let segs = segments(s, devs);
+    let wf = (segs.iter().sum::<f32>() + s * PAD_K * 2.0).ceil();
+    let mut pm = Pixmap::new(wf as u32, px)?;
+    glass_chip(&mut pm, wf, s)?;
 
     if devs.is_empty() {
         glyph(&mut pm, '\u{E83F}', s * 0.42, (255, 255, 255), 0xD0, wf / 2.0, s / 2.0);
@@ -938,21 +988,9 @@ pub fn card(px: u32, devs: &[Device]) -> Option<Pixmap> {
     let n = segs.len();
     for (i, d) in devs.iter().take(4).enumerate() {
         let rr = s * RING_K / 2.0;
-        let w = rr * 0.2;
-        let r = rr - w / 2.0;
         let cx = x + rr;
         let a = if d.asleep { 0x98 } else { 0xFF };
-        let track = PathBuilder::from_circle(cx, cy, r)?;
-        pm.stroke_path(&track, &paint((255, 255, 255), if d.known { 0x48 } else { 0x90 }), &Stroke { width: w, ..Default::default() }, Transform::identity(), None);
-        let v = if d.known { (d.level as f32 / 100.0).clamp(0.0, 1.0) } else { 0.0 };
-        if v > 0.0 {
-            let (c, ca) = level_rgb(d);
-            arc(&mut pm, cx, cy, r, 0.0, v * std::f32::consts::TAU, w, &paint(c, ca));
-        }
-        glyph(&mut pm, d.kind.glyph(), rr * 0.95, (255, 255, 255), if d.asleep { 0x90 } else { 0xF2 }, cx, cy);
-        if d.charging {
-            glyph(&mut pm, '\u{E945}', rr * 0.62, (0x30, 0xD1, 0x58), 0xFF, cx + rr * 0.78, cy - rr * 0.72);
-        }
+        draw_ring(&mut pm, d, cx, cy, rr)?;
         if d.known {
             label_at(&mut pm, &pct_text(d), s * NUM_K, 700, a, cx + rr + s * GAP_K, cy, 0);
         }
@@ -998,6 +1036,28 @@ mod tests {
         assert!(matches!(eweadn_parse(&asleep), Some(Answer::Asleep)));
         assert_eq!(eweadn_name("M300"), "Mouse M300");
         assert_eq!(clean_bt_name("Jabra Elite Hands-Free AG"), "Jabra Elite");
+    }
+
+    fn mouse(level: u8) -> Device {
+        Device { id: "m".into(), name: "Mouse M300".into(), kind: Kind::Mouse, level, charging: false, asleep: false, known: true }
+    }
+
+    #[test]
+    fn side_dock_battery_tile_is_square_and_the_bottom_one_stays_wide() {
+        let devs = [mouse(96)];
+        let sq = square(80, &devs).unwrap();
+        assert_eq!((sq.width(), sq.height()), (80, 80));
+        // the dock plate is the glass; a chip of its own was left outside the side plate
+        assert_eq!(sq.pixel(4, 4).unwrap().alpha(), 0);
+        let wide = card(80, &devs).unwrap();
+        assert!(wide.width() > wide.height());
+        assert!(card_wide(&devs) > 1.0);
+        // several devices still fit one icon; the lowest charge is the one drawn
+        let mut keyboard = mouse(40);
+        keyboard.kind = Kind::Keyboard;
+        keyboard.name = "Keyboard".into();
+        assert_eq!(square_device(&[mouse(96), keyboard]).unwrap().level, 40);
+        assert_eq!((square(64, &devs).unwrap().width(), square(64, &devs).unwrap().height()), (64, 64));
     }
 
     /// Reads the real devices once and writes the tile to target/batteries.png.

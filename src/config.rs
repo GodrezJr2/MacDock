@@ -7,8 +7,10 @@ pub struct Config {
     pub pinned: Vec<String>,
     pub icon_size: f64,
     pub magnify: f64,
-    /// Gap between the dock and the bottom of the screen, in DIPs (0: the plate touches the edge).
+    /// Gap between the dock and the screen edge it sits on, in DIPs (0: the plate touches the edge).
     pub dock_gap: f64,
+    /// Which screen edge the dock sits on: "left", "bottom" or "right".
+    pub dock_position: String,
     pub hide_taskbar: bool,
     pub menu_bar: bool,
     pub genie: bool,
@@ -122,6 +124,69 @@ pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
 /// Settings slider range for the gap under the dock, in DIPs
 pub const DOCK_GAP: (f64, f64) = (0.0, 24.0);
+
+/// `DockPosition` values, in the order Settings shows them.
+pub const POSITIONS: [&str; 3] = ["left", "bottom", "right"];
+
+/// Screen edge the dock sits on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DockEdge {
+    Left,
+    Bottom,
+    Right,
+}
+
+impl DockEdge {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Bottom,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Bottom => "bottom",
+            Self::Right => "right",
+        }
+    }
+
+    /// Icons stack vertically on a side edge.
+    pub fn vertical(self) -> bool {
+        !matches!(self, Self::Bottom)
+    }
+
+    /// Which way magnification grows: left is +X, right is −X, bottom is −Y (up).
+    pub fn cross_sign(self) -> f64 {
+        match self {
+            Self::Left => 1.0,
+            Self::Right | Self::Bottom => -1.0,
+        }
+    }
+}
+
+/// Centers of items laid out along the dock, in DIPs from the start of the content.
+pub fn along_centers(widths: &[f64], gap: f64) -> Vec<f64> {
+    let mut x = 0.0;
+    let mut out = Vec::with_capacity(widths.len());
+    for &w in widths {
+        out.push(x + w / 2.0);
+        x += w + gap;
+    }
+    out
+}
+
+/// Cross-axis position of an icon's top-left (x on a side dock, y on the bottom).
+/// `outer` is the plate edge that touches the screen side: the bottom, the left, or the right.
+/// A larger icon stays on that edge and grows inward (`cross_sign`).
+pub fn icon_cross(edge: DockEdge, outer: f64, pad: f64, size: f64, bounce: f64) -> f64 {
+    match edge {
+        DockEdge::Left => outer + pad + bounce,
+        DockEdge::Right | DockEdge::Bottom => outer - pad - size - bounce,
+    }
+}
 
 impl Config {
     /// Per-frame smoothing factor for a rate (1/s) scaled by a speed setting; 1 = jump there now.
@@ -252,6 +317,7 @@ impl Default for Config {
             icon_size: 52.0,
             magnify: 1.75,
             dock_gap: 6.0,
+            dock_position: "bottom".into(),
             hide_taskbar: true,
             menu_bar: true,
             genie: true,
@@ -411,6 +477,11 @@ impl Config {
                 c.window_preview = l;
             }
         }
+        if let Some(l) = v.remove("DockPosition").and_then(|x| x.as_str().map(String::from)) {
+            if POSITIONS.contains(&l.as_str()) {
+                c.dock_position = l;
+            }
+        }
         if let Some(Value::Array(r)) = v.remove("Recent") {
             c.recent = r.into_iter().filter(|x| x.get("Key").and_then(|k| k.as_str()).is_some()).collect();
         }
@@ -506,6 +577,7 @@ impl Config {
         }
         // written apart: one more key in the json! above overflows the macro's recursion limit
         m.insert("DockGap".into(), json!(self.dock_gap));
+        m.insert("DockPosition".into(), json!(self.dock_position));
         m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
         Value::Object(m)
     }
@@ -653,6 +725,45 @@ mod tests {
         let on = Config::from_value(Some(json!({ "MenuBarSolidWhenMaximized": true, "AppsInDock": true }))).unwrap();
         assert!(on.menu_bar_solid);
         assert_eq!(on.to_value()["MenuBarSolidWhenMaximized"], Value::Bool(true));
+    }
+
+    #[test]
+    fn dock_position_round_trips_and_unknown_falls_back() {
+        assert_eq!(Config::default().dock_position, "bottom");
+        assert_eq!(DockEdge::parse("bottom").as_str(), "bottom");
+        assert_eq!(Config::default().to_value()["DockPosition"], Value::String("bottom".into()));
+        for pos in ["left", "bottom", "right"] {
+            let parsed = Config::from_value(Some(json!({ "DockPosition": pos, "AppsInDock": true }))).unwrap();
+            assert_eq!(parsed.dock_position, pos);
+            let again = Config::from_value(Some(parsed.to_value())).unwrap();
+            assert_eq!(again.dock_position, pos);
+        }
+        let odd = Config::from_value(Some(json!({ "DockPosition": "top", "AppsInDock": true }))).unwrap();
+        assert_eq!(odd.dock_position, "bottom");
+        let legacy = Config::from_value(Some(json!({ "IconSize": 40.0, "AppsInDock": true }))).unwrap();
+        assert_eq!(legacy.dock_position, "bottom");
+        assert_eq!(legacy.icon_size, 40.0);
+    }
+
+    #[test]
+    fn cross_axis_grows_inward() {
+        assert_eq!(DockEdge::Left.cross_sign(), 1.0);
+        assert_eq!(DockEdge::Right.cross_sign(), -1.0);
+        assert_eq!(DockEdge::Bottom.cross_sign(), -1.0);
+        assert!(DockEdge::Left.vertical() && DockEdge::Right.vertical() && !DockEdge::Bottom.vertical());
+        assert_eq!(along_centers(&[40.0, 40.0], 8.0), vec![20.0, 68.0]);
+        // a bigger icon stays on the screen edge and extends inward
+        let left_small = icon_cross(DockEdge::Left, 6.0, 8.0, 40.0, 0.0);
+        let left_big = icon_cross(DockEdge::Left, 6.0, 8.0, 70.0, 0.0);
+        assert_eq!(left_small, left_big);
+        assert!(left_big + 70.0 > left_small + 40.0);
+        let right_small = icon_cross(DockEdge::Right, 200.0, 8.0, 40.0, 0.0);
+        let right_big = icon_cross(DockEdge::Right, 200.0, 8.0, 70.0, 0.0);
+        assert!(right_big < right_small);
+        assert!((right_big + 70.0 - (200.0 - 8.0)).abs() < 0.01);
+        let bottom_small = icon_cross(DockEdge::Bottom, 800.0, 8.0, 40.0, 0.0);
+        let bottom_big = icon_cross(DockEdge::Bottom, 800.0, 8.0, 70.0, 0.0);
+        assert!(bottom_big < bottom_small);
     }
 
     #[test]

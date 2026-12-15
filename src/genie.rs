@@ -241,6 +241,49 @@ fn next_vblank() -> Option<(f64, f64)> {
     }
 }
 
+/// Which way a window pours into its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pour {
+    /// a bottom dock: down onto the icon's top
+    Down,
+    /// a left dock: toward decreasing X, into the icon's right edge
+    Left,
+    /// a right dock: toward increasing X, into the icon's left edge
+    Right,
+}
+
+/// Window and icon in the space `shape` already knows. Y runs toward the icon's inward edge and
+/// increases along the way; X is the screen's other axis. The icon is a one-pixel lip on that edge.
+fn shaped_pair(win: R, icon: R, pour: Pour) -> (R, R) {
+    match pour {
+        Pour::Down => (win, icon),
+        Pour::Left => (
+            R { x: win.y, y: -(win.x + win.w), w: win.h, h: win.w },
+            R { x: icon.y, y: -(icon.x + icon.w), w: icon.h, h: 1.0 },
+        ),
+        Pour::Right => (
+            R { x: win.y, y: win.x, w: win.h, h: win.w },
+            R { x: icon.y, y: icon.x - 1.0, w: icon.h, h: 1.0 },
+        ),
+    }
+}
+
+/// Genie rows in screen pixels. A bottom dock is `(left, right, y)`. A side dock is `(top, bottom, x)`:
+/// the funnel runs sideways and finishes on the icon's inward edge.
+pub fn shape_toward(win: R, icon: R, p: f64, pour: Pour) -> Vec<(f64, f64, f64)> {
+    if pour == Pour::Down {
+        return shape(win, icon, p);
+    }
+    let (win_s, icon_s) = shaped_pair(win, icon, pour);
+    shape(win_s, icon_s, p)
+        .into_iter()
+        .map(|(l, r, y)| {
+            let x = if pour == Pour::Left { -y } else { y };
+            (l, r, x)
+        })
+        .collect()
+}
+
 /// Genie: first the sides bend into a funnel towards the icon (squeeze), then every row slides down and piles
 /// up at the icon's bottom edge (slide). p = 0 is the window, p = 1 is fully inside the icon.
 /// Returns (left, right, y) per row edge, screen pixels.
@@ -746,6 +789,7 @@ struct Anim {
     /// the windows animating together, back to front (the last one is the window in front)
     items: Vec<Item>,
     icon: R,
+    pour: Pour,
     restore: bool,
     duration: f64, // of one window; the whole set takes `duration` plus the last one's delay
     frame: u32,
@@ -1073,33 +1117,42 @@ impl Genie {
 
     /// Returns (raster ms, present ms); on the GPU path both are CPU time spent submitting.
     fn draw(&mut self, img: &Arc<Pixmap>, win: R, icon: R, p: f64) -> (f64, f64) {
-        self.draw_set(&[(img, win, p)], icon, 1.0)
+        self.draw_set(&[(img, win, p)], icon, 1.0, Pour::Down)
     }
 
     /// Draw several windows at their own progress, back to front, all faded by `alpha`. The CPU fallback only
     /// draws the last (front) one: its rasterizer owns whole lines.
-    fn draw_set(&mut self, set: &[(&Arc<Pixmap>, R, f64)], icon: R, alpha: f64) -> (f64, f64) {
+    fn draw_set(&mut self, set: &[(&Arc<Pixmap>, R, f64)], icon: R, alpha: f64, pour: Pour) -> (f64, f64) {
         let Some(&(img, win, p)) = set.last() else { return (0.0, 0.0) };
         if let (Some(g), Some(a)) = (self.gpu.as_mut(), self.gpu_area) {
             let t0 = Instant::now();
             let looks: Vec<Look> = set.iter().map(|&(_, w, _)| look_of(w)).collect();
             let rows: Vec<Vec<(f64, f64, f64)>> =
-                set.iter().zip(&looks).map(|(&(_, w, p), k)| shape(w.grow(k.margin as f64), icon, p)).collect();
+                set.iter().zip(&looks).map(|(&(_, w, p), k)| shape_toward(w.grow(k.margin as f64), icon, p, pour)).collect();
             let meshes: Vec<(&Arc<Pixmap>, &[(f64, f64, f64)], Look)> =
                 set.iter().zip(&rows).zip(&looks).map(|((&(i, _, _), r), &k)| (i, r.as_slice(), k)).collect();
-            match g.draw_many(&meshes, (a.x, a.y), alpha as f32) {
+            match g.draw_many(&meshes, (a.x, a.y), alpha as f32, pour != Pour::Down) {
                 Ok(()) => return (0.0, t0.elapsed().as_secs_f64() * 1e3),
                 Err(e) => self.gpu_failed(&e),
             }
         }
-        let rows = shape(win, icon, p);
+        let rows = shape_toward(win, icon, p, pour);
         let Some((sf, area)) = self.surface.as_mut() else { return (0.0, 0.0) };
-        let (mut l, mut r) = (f64::MAX, f64::MIN);
-        for &(a, b, _) in &rows {
-            l = l.min(a);
-            r = r.max(b);
+        let (mut l, mut r, mut t, mut b) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        if pour == Pour::Down {
+            for &(a, c, _) in &rows {
+                l = l.min(a);
+                r = r.max(c);
+            }
+            (t, b) = (rows[0].2, rows[ROWS].2);
+        } else {
+            for &(top, bot, x) in &rows {
+                t = t.min(top);
+                b = b.max(bot);
+                l = l.min(x);
+                r = r.max(x);
+            }
         }
-        let (t, b) = (rows[0].2, rows[ROWS].2);
         // bounding box in surface pixels, one pixel of slack for the antialiased edges
         let x0 = ((l - area.x).floor() as i32 - 1).clamp(0, sf.w as i32);
         let y0 = ((t - area.y).floor() as i32 - 1).clamp(0, sf.h as i32);
@@ -1107,11 +1160,47 @@ impl Genie {
         let y1 = ((b - area.y).ceil() as i32 + 1).clamp(0, sf.h as i32);
         let (bw, bh) = ((x1 - x0).max(1), (y1 - y0).max(1));
         let stride = sf.w as usize;
+        let (dw, dh) = (sf.w as isize, sf.h as isize);
         let start = (y0 as usize * stride + x0 as usize) * 4;
         let bytes = sf.bytes();
         let t0 = Instant::now();
-        if start < bytes.len() {
+        if start < bytes.len() && pour == Pour::Down {
             raster(&mut bytes[start..], stride, area.x + x0 as f64, area.y + y0 as f64, bw as usize, bh as usize, &rows, img);
+        } else if pour != Pour::Down {
+            let (win_s, icon_s) = shaped_pair(win, icon, pour);
+            let shaped = shape(win_s, icon_s, p);
+            let (mut sl, mut sr) = (f64::MAX, f64::MIN);
+            for &(a, c, _) in &shaped {
+                sl = sl.min(a);
+                sr = sr.max(c);
+            }
+            let (st, sb) = (shaped[0].2.min(shaped[ROWS].2), shaped[0].2.max(shaped[ROWS].2));
+            let sw = ((sr - sl).ceil() as usize).max(1) + 2;
+            let sh = ((sb - st).ceil() as usize).max(1) + 2;
+            let mut tmp = vec![0u8; sw * sh * 4];
+            let (sox, soy) = (sl - 1.0, st - 1.0);
+            raster(&mut tmp, sw, sox, soy, sw, sh, &shaped, img);
+            for py in 0..sh {
+                for px in 0..sw {
+                    let si = (py * sw + px) * 4;
+                    if tmp[si + 3] == 0 {
+                        continue;
+                    }
+                    let (sx, sy) = match pour {
+                        Pour::Left => (-(soy + py as f64), sox + px as f64),
+                        _ => (soy + py as f64, sox + px as f64),
+                    };
+                    let dx = (sx - area.x).floor() as isize;
+                    let dy = (sy - area.y).floor() as isize;
+                    if dx < 0 || dy < 0 || dx >= dw || dy >= dh {
+                        continue;
+                    }
+                    let di = (dy as usize * stride + dx as usize) * 4;
+                    if di + 4 <= bytes.len() {
+                        bytes[di..di + 4].copy_from_slice(&tmp[si..si + 4]);
+                    }
+                }
+            }
         }
         let t1 = Instant::now();
         let a8 = (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -1170,13 +1259,13 @@ impl Genie {
     }
 
     /// One window; both rects in screen pixels. False if the overlay is busy.
-    fn play(&mut self, img: Arc<Pixmap>, win: R, icon: R, restore: bool, started: Then, done: Then) -> bool {
-        self.play_set(vec![Item { h: 0, img, win, delay: 0.0 }], icon, restore, started, done)
+    fn play(&mut self, img: Arc<Pixmap>, win: R, icon: R, restore: bool, started: Then, done: Then, pour: Pour) -> bool {
+        self.play_set(vec![Item { h: 0, img, win, delay: 0.0 }], icon, restore, started, done, pour)
     }
 
     /// Several windows, back to front. Minimizing, the front one leaves first; restoring, it arrives last, so
     /// it ends up on top.
-    fn play_set(&mut self, mut items: Vec<Item>, icon: R, restore: bool, started: Then, done: Then) -> bool {
+    fn play_set(&mut self, mut items: Vec<Item>, icon: R, restore: bool, started: Then, done: Then, pour: Pour) -> bool {
         if items.is_empty() {
             return false;
         }
@@ -1200,12 +1289,12 @@ impl Genie {
         self.ensure_surface(area);
         let p0 = if restore { 1.0 } else { 0.0 };
         let set: Vec<(&Arc<Pixmap>, R, f64)> = items.iter().map(|it| (&it.img, it.win, p0)).collect();
-        self.draw_set(&set, icon, 1.0);
+        self.draw_set(&set, icon, 1.0, pour);
         unsafe {
             let _ = ShowWindow(self.overlay(), SW_SHOWNOACTIVATE);
         }
         self.anim = Some(Anim {
-            items, icon, restore, duration: if restore { self.secs.1 } else { self.secs.0 }, frame: if prepared { 2 } else { 0 },
+            items, icon, pour, restore, duration: if restore { self.secs.1 } else { self.secs.0 }, frame: if prepared { 2 } else { 0 },
             start: Instant::now(), vsync: None, started, done, finished: None, shown: None, stats: Stats::default(),
         });
         true
@@ -1234,7 +1323,7 @@ impl Genie {
             }
             if fade > 0.0 {
                 let set: Vec<(&Arc<Pixmap>, R, f64)> = a.items.iter().map(|it| (&it.img, it.win, 0.0)).collect();
-                self.draw_set(&set, a.icon, 1.0 - smooth(fade / RESTORE_FADE));
+                self.draw_set(&set, a.icon, 1.0 - smooth(fade / RESTORE_FADE), a.pour);
             }
             self.anim = Some(a);
             return;
@@ -1272,7 +1361,7 @@ impl Genie {
                 (&it.img, it.win, if a.restore { 1.0 - ti } else { ti })
             })
             .collect();
-        let (rt, pt) = self.draw_set(&set, a.icon, 1.0);
+        let (rt, pt) = self.draw_set(&set, a.icon, 1.0, a.pour);
         if a.frame > 3 {
             let st = &mut a.stats;
             let now = Instant::now();
@@ -1304,7 +1393,7 @@ impl Genie {
     }
 
     /// A window started minimizing (title bar, keyboard, anything): fly its snapshot into the dock.
-    pub fn on_minimize_start(&mut self, h: HWND, icon: R) {
+    pub fn on_minimize_start(&mut self, h: HWND, icon: R, pour: Pour) {
         ARMED_FOR.store(0, Ordering::Relaxed);
         let key = h.0 as isize;
         let in_batch = match self.stack_batch.iter().position(|&k| k == key) {
@@ -1331,7 +1420,7 @@ impl Genie {
             self.stack_seq += 1;
             self.stack.insert(key, self.stack_seq);
         }
-        if !self.play(img, rect, icon, false, Then::Nothing, Then::Nothing) {
+        if !self.play(img, rect, icon, false, Then::Nothing, Then::Nothing, pour) {
             self.disarm();
         }
     }
@@ -1339,7 +1428,7 @@ impl Genie {
     /// Minimize started by the dock: put the fresh snapshot on screen first, then minimize under it.
     /// Every open window of the app gets its own genie: the front one from the screen, the others (covered,
     /// at least in part) read from DWM with PrintWindow. A window that cannot be read just minimizes.
-    pub fn minimize_from_dock(&mut self, h: HWND, wins: Vec<HWND>, icon: R) {
+    pub fn minimize_from_dock(&mut self, h: HWND, wins: Vec<HWND>, icon: R, pour: Pour) {
         self.capture(h, true);
         let open: Vec<HWND> = wins.iter().copied().filter(|&w| unsafe { IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() }).collect();
         let others: Vec<isize> = open.iter().filter(|&&w| w != h).map(|w| w.0 as isize).collect();
@@ -1388,14 +1477,14 @@ impl Genie {
             self.stack_batch.push(w.0 as isize);
         }
         self.prune();
-        if !self.play_set(items, icon, false, Then::Minimize(wins.clone()), Then::Nothing) {
+        if !self.play_set(items, icon, false, Then::Minimize(wins.clone()), Then::Nothing, pour) {
             minimize_all(&wins);
         }
     }
 
     /// Plays the window coming out of the dock, then restores it. Restores at once if there is no snapshot.
     /// Every minimized window of the app comes out with its own genie, the front one last (on top).
-    pub fn restore(&mut self, front: HWND, minimized: Vec<HWND>, icon: R) {
+    pub fn restore(&mut self, front: HWND, minimized: Vec<HWND>, icon: R, pour: Pour) {
         // back to front as they went into the dock (unknown ones at the back); the front one returns last and
         // gets the focus. restore_all brings them back in this same order, each on top of the one before.
         let mut order: Vec<HWND> = minimized.clone();
@@ -1426,7 +1515,7 @@ impl Genie {
             then.run();
             return;
         }
-        if !self.play_set(items, icon, true, Then::Nothing, then.clone()) {
+        if !self.play_set(items, icon, true, Then::Nothing, then.clone(), pour) {
             log(&format!("restore skipped, overlay busy: {}", describe(front)));
             then.run();
         }
@@ -1482,6 +1571,27 @@ impl Genie {
                 self.gpu_tried = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    #[test]
+    fn side_funnel_lands_on_the_inward_edge() {
+        let win = R { x: 500.0, y: 200.0, w: 800.0, h: 500.0 };
+        let left = R { x: 40.0, y: 420.0, w: 64.0, h: 64.0 };
+        let rows = shape_toward(win, left, 1.0, Pour::Left);
+        let edge = left.x + left.w;
+        assert!(rows.iter().all(|r| (r.2 - edge).abs() < 2.0), "left dock should reach the icon's right edge, got {:?}", rows.last());
+        assert!(rows.iter().all(|r| (r.2 - left.bottom()).abs() > 20.0));
+
+        let right = R { x: 1800.0, y: 420.0, w: 64.0, h: 64.0 };
+        let win = R { x: 200.0, y: 180.0, w: 900.0, h: 600.0 };
+        let rows = shape_toward(win, right, 1.0, Pour::Right);
+        assert!(rows.iter().all(|r| (r.2 - right.x).abs() < 2.0), "right dock should reach the icon's left edge, got {:?}", rows.last());
+        assert!(rows.iter().all(|r| (r.2 - right.bottom()).abs() > 20.0));
     }
 }
 
@@ -1604,7 +1714,7 @@ mod bench {
             items.iter().zip(&rows).zip(&looks).map(|((it, r), &k)| (&it.0, r.as_slice(), k)).collect();
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
-            g.draw_many(&meshes, (area.x, area.y), 1.0).unwrap();
+            g.draw_many(&meshes, (area.x, area.y), 1.0, false).unwrap();
             unsafe {
                 let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
                 let _ = windows::Win32::Graphics::Dwm::DwmFlush();
@@ -1648,7 +1758,7 @@ mod bench {
         g.set_area(area.x as i32, area.y as i32, area.w as u32, area.h as u32).unwrap();
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
-            g.draw_many(&[(&bg, &back, Look::flat(area.w, area.h)), (&img, &rows, k)], (area.x, area.y), 1.0).unwrap();
+            g.draw_many(&[(&bg, &back, Look::flat(area.w, area.h)), (&img, &rows, k)], (area.x, area.y), 1.0, false).unwrap();
             unsafe {
                 let _ = ShowWindow(g.hwnd, SW_SHOWNOACTIVATE);
                 let _ = windows::Win32::Graphics::Dwm::DwmFlush();

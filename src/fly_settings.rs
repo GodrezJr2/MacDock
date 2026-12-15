@@ -54,8 +54,10 @@ pub enum Key {
     /// index into config::TINT_COLORS
     DockTintColor,
     DockTintStrength,
-    /// the gap between the dock and the bottom of the screen, in DIPs
+    /// the gap between the dock and the screen edge it sits on, in DIPs
     DockGap,
+    /// 0 left, 1 bottom, 2 right
+    DockPosition,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
@@ -95,6 +97,7 @@ const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
 const PREVIEWS: [&str; 2] = ["fan", "picker"];
 const PREVIEW_NAMES: [&str; 2] = ["Fan", "Previews"];
+const POS_NAMES: [&str; 3] = ["Left", "Bottom", "Right"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
 const CHOICES: [Key; 5] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor, Key::WindowPreview];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
@@ -162,6 +165,12 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             let p = PREVIEWS[(v.round() as usize).min(PREVIEWS.len() - 1)];
             let changed = c.window_preview != p;
             c.window_preview = p.into();
+            return changed;
+        }
+        Key::DockPosition => {
+            let p = config::POSITIONS[(v.round() as usize).min(config::POSITIONS.len() - 1)];
+            let changed = c.dock_position != p;
+            c.dock_position = p.into();
             return changed;
         }
         Key::FullscreenReveal => Some(&mut c.fullscreen_reveal),
@@ -266,6 +275,8 @@ fn restart_state(c: &Config) -> [bool; 4] {
 
 enum Row {
     Dropdown(Key),
+    /// label on the left, a popup menu of these options on the right
+    Menu(Key, &'static str, &'static [&'static str]),
     Switch(Key, &'static str),
     Slider(Key, &'static str, f64, f64),
     /// a segmented control: one of these options
@@ -287,6 +298,7 @@ const ID_ZOOM: u32 = 112;
 const ID_CHOICE: u32 = 200; // 200 + option index
 const ID_LANGUAGE: u32 = 113;
 const ID_FONT: u32 = 114;
+const ID_DOCK_POS: u32 = 115;
 
 const W: f32 = 700.0;
 const COL_GAP: f32 = 22.0;
@@ -311,7 +323,7 @@ const ID_PANE: u32 = 120; // 120 + page
 const SIDE_W: f32 = 168.0;
 /// every page gets the same height, so the window doesn't jump when switching: the tallest, the Dock page with
 /// "Windows on hover" showing, fits
-const PANE_H: f32 = 604.0;
+const PANE_H: f32 = 648.0;
 
 /// A page's groups: (title, rows); rows that do nothing in the current setup are left out.
 fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
@@ -322,6 +334,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 Row::Slider(Key::IconSize, "Size", 32.0, 96.0),
                 Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
                 Row::Slider(Key::DockGap, "Distance from the screen edge", config::DOCK_GAP.0, config::DOCK_GAP.1),
+                Row::Menu(Key::DockPosition, "Dock position screen", &POS_NAMES),
             ]));
             let mut dock = vec![
                 Row::Switch(Key::AutoHide, "Automatically hide the dock"),
@@ -506,7 +519,7 @@ impl Settings {
             .map(|r| match r {
                 Row::Switch(..) => SWITCH_H,
                 Row::Slider(..) => SLIDER_H,
-                Row::Dropdown(_) | Row::Choice(..) | Row::Swatches(..) => CHOICE_H,
+                Row::Dropdown(_) | Row::Menu(..) | Row::Choice(..) | Row::Swatches(..) => CHOICE_H,
                 Row::Note(s) => note_h(ui, t(s), w),
             })
             .sum();
@@ -533,6 +546,19 @@ impl Settings {
                     let f = ((self.value(k) - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
                     slider(ui, id_of(k), x + INSET, ry + 30.0, w - 2.0 * INSET, f);
                     ry += SLIDER_H;
+                }
+                Row::Menu(key, caption, opts) => {
+                    let selected = (self.value(key) as usize).min(opts.len() - 1);
+                    let cy = ry + CHOICE_H / 2.0;
+                    ui.text_mid(x + INSET, cy, t(caption), 13.0, 400, white(0xEB), 0.0);
+                    let name = t(opts[selected]);
+                    let width = 132.0;
+                    let left = x + w - INSET - width;
+                    let hover = ui.hit(ID_DOCK_POS, left, cy - 13.0, width, 26.0);
+                    ui.fill(left, cy - 13.0, width, 26.0, 7.0, white(if hover { 0x42 } else { 0x28 }));
+                    ui.text_mid(left + 10.0, cy, name, 12.0, 500, white(0xEB), width - 36.0);
+                    ui.glyph(left + width - 14.0, cy, '\u{E70D}', 10.0, white(0xC0));
+                    ry += CHOICE_H;
                 }
                 Row::Dropdown(key) => {
                     let selected = self.value(key) as usize;
@@ -640,6 +666,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::LaunchpadStyle => STYLES.iter().position(|l| *l == c.launchpad_style).unwrap_or(0) as f64,
         Key::Seasonal => SEASONS.iter().position(|l| *l == c.seasonal).unwrap_or(0) as f64,
         Key::WindowPreview => PREVIEWS.iter().position(|l| *l == c.window_preview).unwrap_or(0) as f64,
+        Key::DockPosition => config::POSITIONS.iter().position(|l| *l == c.dock_position).unwrap_or(1) as f64,
         Key::FullscreenReveal => b(c.fullscreen_reveal),
         Key::WindowDots => b(c.window_dots),
         Key::ClickCycles => b(c.click_cycles),
@@ -684,12 +711,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 46] = [
+const ALL: [Key; 47] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
-    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::MenuBarSolid,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::MenuBarSolid,
     Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
@@ -862,6 +889,7 @@ impl Content for Settings {
     fn click_at(&mut self, id: u32, fx: f32, owner: HWND, anchor: (i32, i32)) -> Cmd {
         let (key, options): (Key, Vec<&str>) = match id {
             ID_LANGUAGE => (Key::Language, LANGUAGES.iter().map(|&(_, name)| t(name)).collect()),
+            ID_DOCK_POS => (Key::DockPosition, POS_NAMES.iter().copied().map(t).collect()),
             ID_FONT => (Key::InterfaceFont, (0..crate::gfx::interface_fonts().len()).map(font_name).collect()),
             _ if id == ID_CHOICE + 10 * CHOICES.iter().position(|&k| k == Key::DockTintColor).unwrap() as u32 + TINT_CUSTOM as u32 => {
                 if let Some(rgb) = pick_colour(owner, config::tint_rgb(&self.cfg.dock_tint_color).unwrap_or((10, 132, 255))) {
