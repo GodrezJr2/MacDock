@@ -588,10 +588,13 @@ impl Content for Apps {
     fn right_click(&mut self, id: u32) -> Cmd {
         match id.checked_sub(ID_APP).filter(|_| id >= ID_APP).and_then(|i| self.app_of(i as usize)) {
             Some(ai) => {
-                if self.apps[ai].spec == "macdock:settings" {
+                let spec = self.apps[ai].spec.clone();
+                if spec == "macdock:settings" {
                     Cmd::Settings
+                } else if crate::menu::app_menu(NOTIFY.load(Ordering::Relaxed)) {
+                    Cmd::RunAsAdmin(spec)
                 } else {
-                    Cmd::Pin(self.apps[ai].spec.clone())
+                    Cmd::None
                 }
             }
             None => Cmd::None,

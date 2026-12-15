@@ -683,8 +683,10 @@ impl Content for Launchpad {
             Some(a) => {
                 if a.spec == "macdock:settings" {
                     Cmd::Settings
+                } else if crate::menu::app_menu(NOTIFY.load(Ordering::Relaxed)) {
+                    Cmd::RunAsAdmin(a.spec.clone())
                 } else {
-                    Cmd::Pin(a.spec.clone())
+                    Cmd::None
                 }
             }
             None => Cmd::None,

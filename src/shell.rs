@@ -22,8 +22,8 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
     IPropertyStore, SHGetPropertyStoreForWindow, SHGetPropertyStoreFromParsingName, GPS_DEFAULT, PROPERTYKEY,
 };
 use windows::Win32::UI::Shell::{
-    IExtractIconW, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW, BHID_SFUIObject,
-    SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    IExtractIconW, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteExW, ShellExecuteW,
+    BHID_SFUIObject, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -63,6 +63,9 @@ pub fn link_target(parsing: &str) -> Option<String> {
 }
 pub fn item_aumid(parsing: &str) -> Option<String> {
     store_string(parsing, &PKEY_AppUserModel_ID)
+}
+pub fn relaunch_command(parsing: &str) -> Option<String> {
+    store_string(parsing, &PKEY_AppUserModel_RelaunchCommand)
 }
 
 /// Extract Chromium's explicitly selected profile directory from launch arguments.
@@ -478,6 +481,82 @@ pub fn launch(target: &str) {
             ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         }
     }
+}
+
+/// Run a target elevated, through the UAC prompt. A `shell:AppsFolder` item is tried as it is first (so a shortcut
+/// keeps its arguments), then through its target / relaunch executable when the shell refuses the verb.
+pub fn run_as_admin(target: &str) -> bool {
+    if target.is_empty() || target.starts_with("macdock:") {
+        return false;
+    }
+    match unsafe { exec_runas(target) } {
+        Ok(()) => return true,
+        Err(e) if is_cancelled(&e) => return false,
+        Err(_) => {}
+    }
+    if target.len() > 6 && eq_ic(&target[..6], "shell:") {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(p) = link_target(target).filter(|p| !p.trim().is_empty()) {
+            candidates.push(p);
+        }
+        if let Some(cmd) = relaunch_command(target) {
+            if let Some(exe) = command_exe(&cmd) {
+                let lower = exe.to_lowercase();
+                if !lower.starts_with("shell:") && !lower.ends_with("\\explorer.exe") && !eq_ic(&exe, "explorer.exe") {
+                    candidates.push(exe);
+                }
+            }
+        }
+        for c in candidates {
+            if eq_ic(&c, target) {
+                continue;
+            }
+            match unsafe { exec_runas(&c) } {
+                Ok(()) => return true,
+                Err(e) if is_cancelled(&e) => return false,
+                Err(_) => {}
+            }
+        }
+    }
+    false
+}
+
+fn is_cancelled(e: &windows::core::Error) -> bool {
+    e.code().0 as u32 == 0x8007_04C7 // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+}
+
+unsafe fn exec_runas(file: &str) -> windows::core::Result<()> {
+    let verb = wide("runas");
+    let f = wide(file);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: HWND::default(),
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(f.as_ptr()),
+        lpParameters: PCWSTR::null(),
+        lpDirectory: PCWSTR::null(),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    ShellExecuteExW(&mut info)?;
+    if !info.hProcess.0.is_null() {
+        let _ = CloseHandle(info.hProcess);
+    }
+    Ok(())
+}
+
+/// The first token of a command line, respecting quotes (the executable of a relaunch command).
+fn command_exe(cmd: &str) -> Option<String> {
+    let t = cmd.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(rest) = t.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(rest[..end].to_string());
+    }
+    Some(t.split_whitespace().next()?.to_string())
 }
 
 /// Whether the file's type has an app registered to open it.

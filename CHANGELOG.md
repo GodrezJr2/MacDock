@@ -7,6 +7,8 @@ Each release on GitHub uses its section from this file as its notes.
 ## [Unreleased]
 
 ### Added
+- Right-clicking an app in Spotlight, the Apps window or Launchpad opens a menu with **Run as Administrator**,
+  which starts the app elevated through the UAC prompt.
 - Settings → Dock → **Shape**: **Floating** (the default: a rounded plate above the bottom edge) or **Hanging**, a
   black bar whose bottom is flush with the screen edge and whose top corners are rounded (`DockShape` in config.json).
 - Settings → Menu Bar: **Automatically hide the menu bar** slides the bar up until the pointer touches the top
@@ -25,6 +27,8 @@ Each release on GitHub uses its section from this file as its notes.
 - With **Automatically hide the dock**, the dock now stays visible whenever no window covers the strip it would
   occupy (an empty desktop, or windows small enough to clear it), and slides away again when a window is maximized
   or resized over it.
+- With **Automatically hide the menu bar**, the bar now does the same along the top edge: it stays out while the top
+  strip is free and slides away when a window is maximized or resized over it.
 
 ## [0.7.2] - 2026-12-12
 

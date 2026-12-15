@@ -533,6 +533,7 @@ impl App {
                 self.dock.on_foreground(HWND(h as *mut _));
                 if let Some(b) = self.bar.as_mut() {
                     b.on_foreground(HWND(h as *mut _));
+                    b.check_occlusion();
                 }
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
@@ -545,6 +546,9 @@ impl App {
             Ev::MoveSizeEnd(h) => {
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
+                }
+                if let Some(b) = self.bar.as_mut() {
+                    b.check_occlusion();
                 }
                 self.dock.check_occlusion();
                 for d in &mut self.secondary {
@@ -601,7 +605,9 @@ impl App {
                     self.close_flyout();
                     match cmd {
                         flyout::Cmd::Launch(t) => shell::launch(&t),
-                        flyout::Cmd::Pin(t) => self.dock.pin(&t),
+                        flyout::Cmd::RunAsAdmin(t) => {
+                            shell::run_as_admin(&t);
+                        }
                         flyout::Cmd::Copy(s) => {
                             shell::copy_text(&s);
                         }

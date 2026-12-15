@@ -454,6 +454,8 @@ pub struct MenuBar {
     /// 0 = shown, 1 = slid fully up
     hide: f64,
     last_near: Instant,
+    /// auto-hide: a window covers the strip the bar would occupy, so stay hidden
+    occluded: bool,
 }
 
 impl MenuBar {
@@ -468,7 +470,7 @@ impl MenuBar {
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
-            auto_hide, dark, hide: 0.0, last_near: Instant::now(),
+            auto_hide, dark, hide: 0.0, last_near: Instant::now(), occluded: false,
         }
     }
 
@@ -482,6 +484,7 @@ impl MenuBar {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
         self.place();
+        self.check_occlusion();
         self.on_foreground(unsafe { GetForegroundWindow() });
         self.render();
     }
@@ -626,6 +629,7 @@ impl MenuBar {
 
     /// Clock every second; battery too; the network every 5 s.
     fn tick(&mut self) {
+        self.check_occlusion();
         let c = clock_text();
         if c != self.clock {
             self.clock = c;
@@ -794,6 +798,7 @@ impl MenuBar {
                 }
             }
         }
+        self.check_occlusion();
         self.dirty = true;
         self.render();
     }
@@ -811,10 +816,12 @@ impl MenuBar {
         // An open menu/flyout only holds it up while the bar is already showing (not when summoned from a key).
         let zone = if self.hide < 0.5 { self.px(H) } else { self.px(3.0) };
         let near = p.y <= zone || (self.open.is_some() && self.hide < 0.5);
-        if near {
+        // a free top strip holds the bar out, as the free strip holds the dock out
+        let free = !self.occluded;
+        if near || free {
             self.last_near = Instant::now();
         }
-        let show = near || self.last_near.elapsed() < Duration::from_millis(300);
+        let show = near || free || self.last_near.elapsed() < Duration::from_millis(300);
         let target = if show { 0.0 } else { 1.0 };
         let d = target - self.hide;
         if d.abs() > 0.002 {
@@ -829,6 +836,22 @@ impl MenuBar {
                 SetTimer(self.hwnd, TIMER_EDGE, ms, None);
             }
         }
+    }
+
+    /// True when a visible app window covers the strip the bar would occupy when shown.
+    pub fn check_occlusion(&mut self) {
+        if !self.auto_hide {
+            self.occluded = false;
+            return;
+        }
+        let d = crate::display::Display::primary();
+        let probe = RECT {
+            left: d.rect.left,
+            top: d.rect.top,
+            right: d.rect.right,
+            bottom: d.rect.top + (H * d.scale).round() as i32,
+        };
+        self.occluded = crate::dock::window_covers(probe);
     }
 
     /// The extra under this item has closed (or opened): keep its button lit while it is up.

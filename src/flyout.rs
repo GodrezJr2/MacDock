@@ -119,10 +119,10 @@ pub enum Cmd {
     Close,
     /// close and open this target (ms-settings: page, app)
     Launch(String),
+    /// close and run this app elevated (UAC)
+    RunAsAdmin(String),
     /// Control Center's Wi-Fi row: swap to the Wi-Fi flyout
     OpenWifi,
-    /// close and keep this app in the dock
-    Pin(String),
     /// close and put this text on the clipboard (Spotlight's sums)
     Copy(String),
     /// window panels only (traffic lights): minimize, and fill the screen / back

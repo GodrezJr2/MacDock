@@ -456,7 +456,7 @@ pub struct Dock {
 }
 
 /// True when a visible app window (not the desktop, the taskbar or one of ours) overlaps `probe`.
-fn window_covers(probe: RECT) -> bool {
+pub(crate) fn window_covers(probe: RECT) -> bool {
     struct Ctx {
         probe: RECT,
         me: u32,
@@ -1520,17 +1520,6 @@ impl Dock {
         self.persist();
         self.items[i].leaving = true;
         self.refresh(false);
-    }
-
-    /// Keep an app (shell:AppsFolder\… or a path) in the dock, at the end of the pinned ones.
-    pub fn pin(&mut self, spec: &str) {
-        if self.cfg.pinned.iter().any(|p| eq_ic(p, spec)) {
-            return;
-        }
-        self.cfg.pinned.push(spec.to_string());
-        self.persist();
-        self.refresh(true);
-        self.wake();
     }
 
     fn keep(&mut self, i: usize) {

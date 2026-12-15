@@ -657,10 +657,13 @@ impl Content for Spotlight {
     fn right_click(&mut self, id: u32) -> Cmd {
         match id.checked_sub(ID_ROW).and_then(|r| self.hits.get(r as usize)) {
             Some(&Hit::App(ai)) => {
-                if self.apps[ai].spec == "macdock:settings" {
+                let spec = self.apps[ai].spec.clone();
+                if spec == "macdock:settings" {
                     Cmd::Settings
+                } else if crate::menu::app_menu(NOTIFY.load(Ordering::Relaxed)) {
+                    Cmd::RunAsAdmin(spec)
                 } else {
-                    Cmd::Pin(self.apps[ai].spec.clone())
+                    Cmd::None
                 }
             }
             _ => Cmd::None,

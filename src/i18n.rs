@@ -320,6 +320,7 @@ fn id(s: &str) -> Option<&'static str> {
         "Shape" => "Bentuk",
         "Floating" => "Mengambang",
         "Hanging" => "Menggantung",
+        "Run as Administrator" => "Jalankan sebagai Administrator",
         _ => return None,
     })
 }
@@ -782,6 +783,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Shape" => "形状",
         "Floating" => "悬浮",
         "Hanging" => "悬挂",
+        "Run as Administrator" => "以管理员身份运行",
         _ => return None,
     })
 }
