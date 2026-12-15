@@ -6,6 +6,10 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Control Center shows an Energy Saver tile on laptops, lit while Windows has it on (#26). Clicking it opens
+  Settings → Energy saver: Windows has no supported call to switch it from code, so the tile does not toggle it.
+
 ## [0.8.1] - 2026-12-15
 
 Window picker, new windows from the dock and the full-screen options, from @sayfsaleem in #14.

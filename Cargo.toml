@@ -49,6 +49,7 @@ features = [
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Power",
+    "System_Power",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Time",
