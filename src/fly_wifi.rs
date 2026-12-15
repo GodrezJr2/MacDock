@@ -98,6 +98,8 @@ struct State {
     busy: bool,
     /// a scan is running (the header shows a spinner instead of the refresh button)
     scanning: bool,
+    /// the joined network needs a web sign-in (captive portal), so its sign-in row shows
+    portal: bool,
 }
 
 const ID_SWITCH: u32 = 1;
@@ -106,11 +108,14 @@ const ID_SETTINGS: u32 = 3;
 const ID_FIELD: u32 = 4;
 const ID_JOIN: u32 = 5;
 const ID_REFRESH: u32 = 6;
+const ID_SIGNIN: u32 = 7;
 const ID_NET: u32 = 100;
 const ROW_H: f32 = 36.0;
 const LIST_MAX: f32 = 330.0;
 /// seconds between scans while the flyout stays open (Windows itself rescans about once a minute)
 const RESCAN_S: u64 = 15;
+/// Microsoft's own connectivity probe: on a captive network it redirects to the portal's sign-in page.
+const SIGNIN_URL: &str = "http://www.msftconnecttest.com/redirect";
 
 pub struct WifiFly {
     hwnd: isize,
@@ -154,6 +159,7 @@ fn reload(st: &Mutex<State>, scan: bool) {
         s.loaded = true;
         if on != Some(true) {
             s.current = None;
+            s.portal = false;
             s.nets.clear();
             s.expanded = None;
             s.status = match on {
@@ -169,9 +175,11 @@ fn reload(st: &Mutex<State>, scan: bool) {
     }
     let cur = net::current();
     let wired = cur.is_none() && net::wired();
+    let portal = cur.is_some() && net::captive();
     {
         let mut s = st.lock().unwrap();
         s.current = cur.clone();
+        s.portal = portal;
         if wired && s.status.is_empty() {
             s.status = "Not connected · using Ethernet".into();
         }
@@ -369,6 +377,7 @@ impl Content for WifiFly {
                 let page = if self.st.lock().unwrap().on.is_some() { "ms-settings:network-wifi" } else { "ms-settings:network-status" };
                 return Cmd::Launch(page.into());
             }
+            ID_SIGNIN => return Cmd::Launch(SIGNIN_URL.into()),
             ID_JOIN => self.submit(),
             id if id >= ID_NET => {
                 let n = self.st.lock().unwrap().nets.get((id - ID_NET) as usize).cloned();
@@ -441,6 +450,12 @@ impl Content for WifiFly {
                 ui.row(ID_CURRENT, 0.0, y, w, ROW_H + 4.0);
                 net_row(ui, y + 2.0, w, ssid, *bars, true, true);
                 y += ROW_H + 4.0;
+                if st.portal {
+                    ui.row(ID_SIGNIN, 0.0, y, w, 30.0);
+                    ui.glyph(8.0 + 13.0, y + 15.0, '\u{E774}', 13.0, ACCENT4);
+                    ui.text_mid(44.0, y + 15.0, t("Sign in to this network"), 13.0, 500, ACCENT4, w - 44.0 - 8.0);
+                    y += 30.0;
+                }
             }
         }
         // other networks

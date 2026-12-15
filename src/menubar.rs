@@ -164,6 +164,14 @@ pub mod net {
         (!ssid.is_empty()).then_some((ssid, bars))
     }
 
+    /// The connected network wants a web sign-in before it passes traffic (hotel or campus Wi-Fi): Windows reports
+    /// ConstrainedInternetAccess for it. Cheap, but the flyout calls it on its worker thread like the other reads.
+    pub fn captive() -> bool {
+        NetworkInformation::GetInternetConnectionProfile()
+            .and_then(|p| p.GetNetworkConnectivityLevel())
+            .is_ok_and(|l| l == NetworkConnectivityLevel::ConstrainedInternetAccess)
+    }
+
     pub fn bars(signal: u8) -> u8 {
         match signal {
             4.. => 3,
