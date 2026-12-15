@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-15
+
 ### Added
 - Control Center shows an Energy Saver tile on laptops, lit while Windows has it on (#26). Clicking it opens
   Settings → Energy saver: Windows has no supported call to switch it from code, so the tile does not toggle it.
@@ -473,7 +475,8 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/GodrezJr2/MacDock/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/GodrezJr2/MacDock/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/GodrezJr2/MacDock/compare/v0.7.1...v0.7.2

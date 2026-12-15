@@ -831,6 +831,7 @@ mod tests {
         let devs = sysctl::bt_paired();
         println!("outputs: {:?}", outs.iter().map(|o| (&o.name, o.default)).collect::<Vec<_>>());
         println!("monitors: {:?}", mons.iter().map(|m| (&m.name, m.level)).collect::<Vec<_>>());
+        println!("energy saver: {:?}", sysctl::energy_saver_on());
         println!("bt: {:?}", devs.iter().map(|d| (&d.name, d.connected)).collect::<Vec<_>>());
         for (lang, sfx) in [("en", ""), ("id", "_id")] {
             crate::i18n::set(lang);
@@ -844,6 +845,8 @@ mod tests {
                 s.volume = sysctl::volume();
                 s.brightness = sysctl::brightness().map(|b| b as f32 / 100.0);
                 s.saver = Some(false);
+                // this machine's Energy Saver, or an off tile where it has none, so the row is always in the picture
+                s.saver_tile = sysctl::energy_saver_on().or(Some(false));
                 s.monitors = Some(sysctl::monitors());
                 s.outputs = Some(sysctl::audio_outputs());
                 s.bt_devs = Some(sysctl::bt_paired());

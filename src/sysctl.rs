@@ -222,16 +222,19 @@ pub fn power_saver() -> bool {
     overlay(b"PowerGetEffectiveOverlayScheme\0") == Some(0) && power_mode() != 0
 }
 
-/// Energy Saver as Windows reports it (WinRT PowerManager, read only): None where the machine has no Energy Saver
-/// (desktops report Disabled), else whether it is on. Setting it has no supported API: powrprof only sets the
+/// Energy Saver as Windows reports it (WinRT PowerManager, read only): None where the machine has no battery, else
+/// whether it is on. A laptop on its charger reports Disabled (seen on a plugged-in Predator), the same as a
+/// desktop, so the battery decides whether the tile shows and Disabled just means off. Setting it has no supported API: powrprof only sets the
 /// power mode, and the saver engages itself from the battery level. So the tile opens Settings instead.
 pub fn energy_saver_on() -> Option<bool> {
     use windows::System::Power::{EnergySaverStatus, PowerManager};
-    match PowerManager::EnergySaverStatus().ok()? {
-        EnergySaverStatus::On => Some(true),
-        EnergySaverStatus::Off => Some(false),
-        _ => None,
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut ps = SYSTEM_POWER_STATUS::default();
+    // 128: no system battery
+    if unsafe { GetSystemPowerStatus(&mut ps) }.is_err() || ps.BatteryFlag == 128 {
+        return None;
     }
+    Some(PowerManager::EnergySaverStatus().is_ok_and(|s| s == EnergySaverStatus::On))
 }
 
 pub fn set_power_mode(i: usize) {
