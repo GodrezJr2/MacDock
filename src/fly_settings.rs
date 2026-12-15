@@ -34,6 +34,8 @@ pub enum Key {
     ThisScreen,
     PerWindow,
     WinSpotlight,
+    /// Alt+Space opens Spotlight (main.rs registers the hotkey)
+    SpotlightHotkey,
     BatteryPct,
     SecondaryDocks,
     AiUsage,
@@ -70,6 +72,8 @@ pub enum Key {
     WindowDots,
     ClickCycles,
     MenuBarFullscreen,
+    /// Alt+` cycles through an app's windows while the switcher is on
+    AltBacktick,
 }
 
 pub enum Change {
@@ -207,7 +211,9 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::Switcher => Some(&mut c.app_switcher),
         Key::ThisScreen => Some(&mut c.switcher_this_screen),
         Key::PerWindow => Some(&mut c.switcher_per_window),
+        Key::AltBacktick => Some(&mut c.alt_backtick),
         Key::WinSpotlight => Some(&mut c.win_spotlight),
+        Key::SpotlightHotkey => Some(&mut c.spotlight_hotkey),
         Key::BatteryPct => Some(&mut c.battery_percent),
         Key::SecondaryDocks => Some(&mut c.secondary_docks),
         Key::AiUsage => Some(&mut c.ai_usage),
@@ -366,9 +372,10 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
             if c.app_switcher {
                 tab.push(Row::Switch(Key::ThisScreen, "Alt+Tab: windows on this screen only"));
                 tab.push(Row::Switch(Key::PerWindow, "Alt+Tab: one entry per window"));
+                tab.push(Row::Switch(Key::AltBacktick, "Alt+` switches between an app's windows"));
             }
             v.push(("", tab));
-            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors")]));
+            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SpotlightHotkey, "Alt+Space opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors")]));
         }
         4 => {
             let mut a = vec![Row::Switch(Key::Genie, "Genie effect when minimizing")];
@@ -656,7 +663,9 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Switcher => b(c.app_switcher),
         Key::ThisScreen => b(c.switcher_this_screen),
         Key::PerWindow => b(c.switcher_per_window),
+        Key::AltBacktick => b(c.alt_backtick),
         Key::WinSpotlight => b(c.win_spotlight),
+        Key::SpotlightHotkey => b(c.spotlight_hotkey),
         Key::BatteryPct => b(c.battery_percent),
         Key::SecondaryDocks => b(c.secondary_docks),
         Key::AiUsage => b(c.ai_usage),
@@ -675,9 +684,9 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 44] = [
+const ALL: [Key; 46] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::WinSpotlight, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::MenuBarSolid,

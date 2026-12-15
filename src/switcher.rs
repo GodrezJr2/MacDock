@@ -4,6 +4,9 @@
 //! selects on hover and switches on click. A quick Alt+Tab tap switches to the previous app without ever
 //! showing the panel.
 //!
+//! Alt+` (the key under Esc) brings the next window of the app in front to the front, as Cmd+` does on a Mac; Alt+Shift+`
+//! goes back. The app's windows are the ones the switcher groups under one icon.
+//!
 //! Runs on its own thread, and the low-level keyboard hook (WH_KEYBOARD_LL) on another one that does nothing
 //! else, since it must answer within Windows' timeout. The hook only swallows keys and posts messages; the
 //! window's thread does the work.
@@ -60,9 +63,11 @@ const WM_SW_QUIT: u32 = WM_APP + 5;
 const WM_SW_HIDE: u32 = WM_APP + 6;
 const WM_SW_ICON: u32 = WM_APP + 7; // icons came back from the loader thread
 const WM_SW_FRAME: u32 = WM_APP + 8; // the display took a frame: draw the next one
+const WM_SW_CYCLE: u32 = WM_APP + 9; // Alt+`: wparam 1 = backwards
 
 static HWND_SW: AtomicIsize = AtomicIsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false); // an Alt+Tab session is running: the hook eats our keys
+static BACKTICK: AtomicBool = AtomicBool::new(true); // Alt+` cycles the app's windows (the AltBacktick setting)
 static ANIMATING: AtomicBool = AtomicBool::new(false); // the pacer thread posts WM_SW_FRAME each frame
 static FRAME_QUEUED: AtomicBool = AtomicBool::new(false); // one WM_SW_FRAME at a time in the queue
 static LOADED: Mutex<Vec<(String, u32, Option<Pixmap>)>> = Mutex::new(Vec::new()); // (key, px, icon) from the loader
@@ -667,6 +672,28 @@ impl Switcher {
         }
     }
 
+    /// Alt+`: the next window of the app in front comes to the front, in Z-order (the previous one with Shift). The
+    /// windows are grouped as the switcher groups them; minimized ones are skipped unless all of them are minimized.
+    /// Done here on the switcher thread, since the hook has to answer the key quickly.
+    fn cycle_app_windows(&mut self, back: bool) {
+        let fg = unsafe { GetForegroundWindow() };
+        let wins: Vec<AppWindow> = self.shell.app_windows().into_iter().filter(|w| self.lists(w.hwnd)).collect();
+        let Some(cur) = wins.iter().find(|w| w.hwnd == fg) else { return };
+        let key = app_key(cur);
+        let group: Vec<HWND> = wins.iter().filter(|w| app_key(w) == key).map(|w| w.hwnd).collect();
+        let live: Vec<HWND> = group.iter().copied().filter(|&h| !unsafe { IsIconic(h).as_bool() }).collect();
+        let cycle = if live.is_empty() { group } else { live };
+        let n = cycle.len();
+        if n < 2 {
+            return;
+        }
+        let i = cycle.iter().position(|&h| h == fg).unwrap_or(0);
+        let next = if back { cycle[(i + n - 1) % n] } else { cycle[(i + 1) % n] };
+        // Alt is still down: the dummy key says it was used for a shortcut, so the app's menu bar stays shut on release
+        dummy_key();
+        shell::activate(next);
+    }
+
     fn quit_selected(&mut self) {
         if self.sel >= self.apps.len() {
             return;
@@ -763,6 +790,13 @@ unsafe extern "system" fn kb_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         }
         return LRESULT(1);
     }
+    // Alt+` (the key under Esc): this hook exists only while the switcher runs, and an Alt+Tab session keeps its keys
+    if vk == VK_OEM_3.0 && alt && !active && BACKTICK.load(Ordering::Relaxed) && !down(VK_LWIN.0 as i32) && !down(VK_RWIN.0 as i32) {
+        if is_down {
+            post(WM_SW_CYCLE, down(VK_SHIFT.0 as i32) as usize);
+        }
+        return LRESULT(1);
+    }
     if !active {
         return CallNextHookEx(HHOOK::default(), code, wp, lp);
     }
@@ -796,6 +830,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match msg {
         WM_SW_TAB => {
             with(|s| if s.apps.is_empty() { s.start(wp.0 == 1) } else { s.step(wp.0 == 1) });
+            return LRESULT(0);
+        }
+        WM_SW_CYCLE => {
+            with(|s| s.cycle_app_windows(wp.0 == 1));
             return LRESULT(0);
         }
         WM_SW_MOVE => {
@@ -861,6 +899,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         _ => {}
     }
     DefWindowProcW(h, msg, wp, lp)
+}
+
+/// Whether Alt+` cycles windows (the AltBacktick setting): set on the app's thread at start and on each change.
+pub fn set_backtick(on: bool) {
+    BACKTICK.store(on, Ordering::Relaxed);
 }
 
 /// Start the switcher thread: its window, the keyboard hook and a message loop.

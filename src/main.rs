@@ -409,6 +409,8 @@ impl App {
                 let c = self.dock.config().clone();
                 match k {
                     Key::WinSpotlight => winkey::set(c.win_spotlight),
+                    Key::SpotlightHotkey => set_spotlight_hotkey(c.spotlight_hotkey),
+                    Key::AltBacktick => switcher::set_backtick(c.alt_backtick),
                     Key::MenuBarFullscreen => self.update_fullscreen(),
                     Key::Genie => {
                         if c.genie && self.genie.is_none() {
@@ -817,6 +819,20 @@ fn fullscreen_rect(fg: HWND) -> Option<RECT> {
     }
 }
 
+/// Alt+Space opens Spotlight (macOS has Cmd+Space; Win+Space is taken by the keyboard layouts). A hotkey belongs to the
+/// thread that registers it, so this runs on the main thread (at start and on each change), whose queue gets WM_HOTKEY.
+/// Another app may already hold Alt+Space (Flow Launcher does): then the registration just fails and Spotlight is still on the menu bar.
+fn set_spotlight_hotkey(on: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_SPACE};
+    unsafe {
+        if on {
+            let _ = RegisterHotKey(HWND::default(), 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+        } else {
+            let _ = UnregisterHotKey(HWND::default(), 1);
+        }
+    }
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--restore") {
         // escape hatch if the dock was killed while the taskbar was hidden
@@ -913,6 +929,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         widgets::start(); // after the bar and dock reserved their strips, so the work area is final
     }
     if want_switcher {
+        switcher::set_backtick(app.dock.config().alt_backtick);
         switcher::start();
         fan::start();
     }
@@ -936,9 +953,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         .collect();
 
     unsafe {
-        // Spotlight on Alt+Space (macOS has Cmd+Space; Win+Space is taken by the keyboard layouts)
-        use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_SPACE};
-        let _ = RegisterHotKey(HWND::default(), 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+        set_spotlight_hotkey(app.dock.config().spotlight_hotkey);
         let mut msg = MSG::default();
         'run: loop {
             if !app.awake() {

@@ -6,6 +6,13 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → "Alt+Space opens Spotlight" (`SpotlightHotkey`, on as before): turn it off to give Alt+Space to Flow Launcher and
+  similar launchers, which clash with it (#28). Turning it back on takes effect at once, without a restart.
+- Alt+` (the key under Esc) switches between the windows of the app in front while the Mac-style Alt+Tab is on, Alt+Shift+`
+  going back (`AltBacktick`, on by default; Settings → "Alt+` switches between an app's windows"). Minimized windows are
+  skipped unless all of them are minimized.
+
 ## [0.8.1] - 2026-12-15
 
 Window picker, new windows from the dock and the full-screen options, from @sayfsaleem in #14.

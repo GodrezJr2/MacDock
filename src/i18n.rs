@@ -320,6 +320,8 @@ fn id(s: &str) -> Option<&'static str> {
         "Previews" => "Pratinjau",
         "Fan" => "Kipas",
         "A dot for each window" => "Satu titik untuk tiap jendela",
+        "Alt+Space opens Spotlight" => "Alt+Spasi membuka Spotlight",
+        "Alt+` switches between an app's windows" => "Alt+` berpindah antar jendela app",
         "Click cycles through an app's windows" => "Klik berpindah antar jendela app",
         "Show dock over full-screen apps" => "Tampilkan dock di atas app layar penuh",
         "Menu bar over full-screen apps" => "Menu bar tetap tampil di atas app layar penuh",
@@ -517,6 +519,8 @@ fn zh(s: &str) -> Option<&'static str> {
         "Previews" => "预览",
         "Fan" => "扇形",
         "A dot for each window" => "每个窗口一个圆点",
+        "Alt+Space opens Spotlight" => "Alt+Space 打开聚焦搜索",
+        "Alt+` switches between an app's windows" => "Alt+` 在应用的各个窗口间切换",
         "Click cycles through an app's windows" => "点击在应用的各个窗口间切换",
         "Show dock over full-screen apps" => "在全屏应用上显示程序坞",
         "Menu bar over full-screen apps" => "在全屏应用上显示菜单栏",
@@ -857,6 +861,7 @@ mod tests {
         for s in [
             "Show an app's windows on hover", "Windows on hover", "Previews", "Fan", "A dot for each window",
             "Click cycles through an app's windows", "Show dock over full-screen apps", "Menu bar over full-screen apps",
+            "Alt+Space opens Spotlight", "Alt+` switches between an app's windows",
             "Show All Windows", "Minimize All", "Close All Windows", "Close all {n} windows of {app}?",
         ] {
             assert!(id(s).is_some(), "no Indonesian for {s:?}");
