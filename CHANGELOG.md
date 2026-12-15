@@ -6,6 +6,9 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Fixed
+- On a network that needs a web sign-in (hotel or campus Wi-Fi), the Wi-Fi flyout now shows "Sign in to this network" under the joined network, which opens the sign-in page and closes the flyout (#27).
+
 ## [0.8.1] - 2026-12-15
 
 Window picker, new windows from the dock and the full-screen options, from @sayfsaleem in #14.
