@@ -41,6 +41,8 @@ pub struct Config {
     pub window_fan: bool,
     /// A tap of the Windows key opens Spotlight instead of Start.
     pub win_spotlight: bool,
+    /// Alt+Space opens Spotlight. On by default as it always was; off leaves the key to launchers such as Flow Launcher.
+    pub spotlight_hotkey: bool,
     /// Christmas touches (snow, festive dock dots, calendar countdown): "auto" (December only), "on", "off"
     pub seasonal: String,
     /// snow drifting through the menu bar while the Christmas theme is on
@@ -62,6 +64,8 @@ pub struct Config {
     pub switcher_this_screen: bool,
     /// Alt+Tab lists each window on its own (titled, in Z-order) instead of one icon per app.
     pub switcher_per_window: bool,
+    /// Alt+` cycles through the windows of the app in front while the Alt+Tab switcher is on (Alt+Shift+` goes back).
+    pub alt_backtick: bool,
     /// How long the Genie minimize takes, in ms (restoring takes a little less).
     pub genie_ms: f64,
     /// Multiplier on how fast icons grow and shrink under the pointer.
@@ -265,6 +269,7 @@ impl Default for Config {
             update_check: true,
             window_fan: true,
             win_spotlight: false,
+            spotlight_hotkey: true, // as it has always been; Flow Launcher and the like can ask for the key off
             seasonal: "auto".into(),
             snow: true,
             downloads_stack: true,
@@ -273,6 +278,7 @@ impl Default for Config {
             app_switcher: true,
             switcher_this_screen: false, // opt in: existing multi-monitor setups keep the all-screens list
             switcher_per_window: false, // opt in: the one-icon-per-app list stays the default
+            alt_backtick: true,
             battery_percent: false,
             secondary_docks: true,
             genie_ms: 560.0,
@@ -342,6 +348,7 @@ impl Config {
         b("UpdateCheck", &mut c.update_check);
         b("WindowFan", &mut c.window_fan);
         b("WinKeySpotlight", &mut c.win_spotlight);
+        b("SpotlightHotkey", &mut c.spotlight_hotkey);
         b("Snow", &mut c.snow);
         b("DownloadsStack", &mut c.downloads_stack);
         b("DockBatteries", &mut c.dock_batteries);
@@ -351,6 +358,7 @@ impl Config {
         b("AppSwitcher", &mut c.app_switcher);
         b("SwitcherThisScreen", &mut c.switcher_this_screen);
         b("SwitcherPerWindow", &mut c.switcher_per_window);
+        b("AltBacktick", &mut c.alt_backtick);
         b("ReduceMotion", &mut c.reduce_motion);
         // "DockLiquidGlass" is the name people guessed for it (#12); LiveGlass wins when both are there
         b("DockLiquidGlass", &mut c.live_glass);
@@ -462,6 +470,7 @@ impl Config {
             "UpdateCheck": self.update_check,
             "WindowFan": self.window_fan,
             "WinKeySpotlight": self.win_spotlight,
+            "SpotlightHotkey": self.spotlight_hotkey,
             "Seasonal": self.seasonal,
             "Snow": self.snow,
             "DownloadsStack": self.downloads_stack,
@@ -472,6 +481,7 @@ impl Config {
             "AppSwitcher": self.app_switcher,
             "SwitcherThisScreen": self.switcher_this_screen,
             "SwitcherPerWindow": self.switcher_per_window,
+            "AltBacktick": self.alt_backtick,
             "GenieDuration": self.genie_ms,
             "MagnifySpeed": self.magnify_speed,
             "AutoHideDelay": self.hide_delay_ms,
@@ -551,6 +561,21 @@ pub fn save_key(key: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotlight_hotkey_and_alt_backtick_round_trip() {
+        // a config from before these settings keeps Alt+Space and Alt+` on, as they were or as the feature's default
+        let old = Config::from_value(Some(json!({ "AppsInDock": true }))).unwrap();
+        assert!(old.spotlight_hotkey && old.alt_backtick);
+        let saved = old.to_value();
+        assert_eq!(saved["SpotlightHotkey"], Value::Bool(true));
+        assert_eq!(saved["AltBacktick"], Value::Bool(true));
+
+        let off = Config::from_value(Some(json!({ "SpotlightHotkey": false, "AltBacktick": false, "AppsInDock": true }))).unwrap();
+        assert!(!off.spotlight_hotkey && !off.alt_backtick);
+        let again = Config::from_value(Some(off.to_value())).unwrap();
+        assert!(!again.spotlight_hotkey && !again.alt_backtick);
+    }
 
     #[test]
     fn window_and_fullscreen_settings_default_off_and_round_trip() {
