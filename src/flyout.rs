@@ -914,6 +914,13 @@ impl Flyout {
     }
 
     pub fn render(&mut self) {
+        // A minimized window panel is not drawn: UpdateLayeredWindow with a position puts it back on screen while
+        // Windows still has it minimized, a picture that takes no clicks (Settings "froze" after the yellow
+        // light, #33). Back from minimized, WM_SIZE (SIZE_RESTORED) draws it again.
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            self.anim_timer = false; // and no frames for it meanwhile
+            return;
+        }
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         self.stage = self.content.stage(sw as f32 / self.dpi, sh as f32 / self.dpi);
         if self.stage {

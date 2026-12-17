@@ -6,6 +6,9 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Fixed
+- Settings minimized with its yellow light no longer stays on screen as a picture that takes no clicks (it looked frozen); it now goes away and comes back working (#33).
+
 ## [0.8.2] - 2026-12-15
 
 ### Added
