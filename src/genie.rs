@@ -452,15 +452,15 @@ fn virtual_screen() -> R {
 
 /// A window's own pixels, read from DWM even where other windows cover it (PrintWindow with
 /// PW_RENDERFULLCONTENT), cropped to its visible frame `r`. The screen grab only sees what is in front, so
-/// this is what lets several windows animate at once. None if it fails, the window is wider than SNAP_W, or
+/// this is what lets several windows animate at once. None if it fails, the window is wider than `max_w`, or
 /// it comes back black (some GPU-drawn windows do), so the caller can fall back to the screen.
-fn grab_window(h: HWND, r: RECT) -> Option<Pixmap> {
+fn grab_window(h: HWND, r: RECT, max_w: i32) -> Option<Pixmap> {
     unsafe {
         let mut wr = RECT::default();
         GetWindowRect(h, &mut wr).ok()?;
         let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
         let (cx, cy, w, hh) = (r.left - wr.left, r.top - wr.top, r.right - r.left, r.bottom - r.top);
-        if ww <= 0 || wh <= 0 || w <= 0 || hh <= 0 || w > SNAP_W || cx < 0 || cy < 0 || cx + w > ww || cy + hh > wh {
+        if ww <= 0 || wh <= 0 || w <= 0 || hh <= 0 || w > max_w || cx < 0 || cy < 0 || cx + w > ww || cy + hh > wh {
             return None;
         }
         let sdc = GetDC(HWND::default());
@@ -511,8 +511,13 @@ pub fn window_picture(h: HWND) -> Option<Pixmap> {
         })?;
         return crate::gfx::image_file(&f.to_string_lossy(), 4096);
     }
-    grab_window(h, window_rect(h)?)
+    // not held to SNAP_W, a genie snapshot's limit: the fan shrinks the picture to a card anyway, and a window
+    // wider than that (maximized on a 4K screen, or across two) came out as a grey card with only the icon (#36)
+    grab_window(h, window_rect(h)?, FAN_MAX_W)
 }
+
+/// The widest window the fan reads: two 4K screens side by side. Its bitmap is 4 bytes a pixel for a moment.
+const FAN_MAX_W: i32 = 2 * 3840;
 
 /// grab_window for several windows at once, one thread each (~12-22 ms apiece). Those that fail are left out, and
 /// so are those of a hung app or that take longer than GRAB_WAIT: PrintWindow waits for the app to paint, and this
@@ -529,7 +534,7 @@ fn grab_windows(hs: &[isize]) -> Vec<(isize, Pixmap, R)> {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let got = window_rect(hwnd_of(k)).and_then(|r| {
-                let img = grab_window(hwnd_of(k), r)?;
+                let img = grab_window(hwnd_of(k), r, SNAP_W)?;
                 Some((k, img, R { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 }))
             });
             let _ = tx.send(got);
@@ -1552,7 +1557,7 @@ mod bench {
         for (i, h) in wins.iter().enumerate() {
             let Some(r) = window_rect(*h) else { continue };
             let t = Instant::now();
-            let img = grab_window(*h, r);
+            let img = grab_window(*h, r, SNAP_W);
             let ms = t.elapsed().as_secs_f64() * 1e3;
             match img {
                 Some(p) => {

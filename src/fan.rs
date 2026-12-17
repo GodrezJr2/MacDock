@@ -379,7 +379,12 @@ impl Fan {
         let pics: Vec<Option<Pixmap>> = std::thread::scope(|sc| {
             let jobs: Vec<_> = wins.iter().map(|(h, _)| {
                 let h = *h;
-                sc.spawn(move || crate::genie::window_picture(HWND(h as *mut _)))
+                sc.spawn(move || {
+                    // a minimized window's picture is a PNG decoded with WIC: COM on this thread, not borrowed
+                    // from whichever other thread happens to have it
+                    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+                    crate::genie::window_picture(HWND(h as *mut _))
+                })
             }).collect();
             jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
         });
