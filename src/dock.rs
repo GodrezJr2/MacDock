@@ -590,6 +590,12 @@ impl Dock {
         self.batt_drawn = (gen, px, square);
     }
 
+    /// The dock created for the primary monitor. It keeps the taskbar hidden and records recent apps
+    /// even after a side position moves its window onto another screen.
+    fn main_dock(&self) -> bool {
+        PRIMARY_HWND.get() == self.hwnd.0 as isize
+    }
+
     fn edge(&self) -> DockEdge {
         DockEdge::parse(&self.cfg.dock_position)
     }
@@ -1021,6 +1027,16 @@ impl Dock {
 
     // -------------------------------------------------------------- display changes
 
+    /// Move this dock onto another monitor. The AppBar reservation follows.
+    pub fn place_on(&mut self, display: Display) {
+        if self.display == display {
+            return;
+        }
+        self.unreserve();
+        self.display = display;
+        self.apply_display();
+    }
+
     pub fn apply_display(&mut self) {
         self.drawn.clear();
         (self.screen_w, self.screen_h, self.dpi) = self.display.dimensions();
@@ -1353,7 +1369,7 @@ impl Dock {
         }
         let quit: Vec<serde_json::Value> = self.running_now.drain().map(|(_, r)| r).filter(|r| r["Launch"].is_string()).collect();
         self.running_now = cur;
-        if self.display.primary {
+        if self.main_dock() {
             let pinned_l: Vec<String> = self.cfg.pinned.iter().map(|p| p.to_lowercase()).collect();
             let before = self.cfg.recent.clone();
             for r in quit {
@@ -3035,7 +3051,7 @@ impl Dock {
                     self.drawn.clear();
                     self.wake();
                 }
-                if self.display.primary && self.cfg.hide_taskbar {
+                if self.main_dock() && self.cfg.hide_taskbar {
                     taskbar::keep_hidden();
                 }
                 if !self.hidden {

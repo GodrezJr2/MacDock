@@ -53,7 +53,7 @@ Window procedures only queue `Ev` values. `App::handle` drains that queue on one
 
 `App` owns the primary dock, secondary docks, the genie, the menu bar, and open flyouts.
 
-`DockPosition` is `left`, `bottom`, or `right` (default `bottom`), one setting for every monitor. The menu bar stays on top. Along the edge is order, separators, drag, and magnification distance. Toward the screen is thickness and growth: left grows in +X, right in −X, bottom in −Y. Running dots stay on the screen-edge side. Context menus, the window fan, and the preview row open inward. The genie pours from the dock edge (`Pour::Left`, `Pour::Right`, `Pour::Down`).
+`DockPosition` is `left`, `bottom`, or `right` (default `bottom`). The menu bar stays on top. A bottom dock is on the primary monitor, and on the others when `SecondaryDocks` is on. A left dock is only on the leftmost monitor, a right dock only on the rightmost (`display::home`). Along the edge is order, separators, drag, and magnification distance. Toward the screen is thickness and growth: left grows in +X, right in −X, bottom in −Y. Running dots stay on the screen-edge side. Context menus, the window fan, and the preview row open inward. The genie pours from the dock edge (`Pour::Left`, `Pour::Right`, `Pour::Down`).
 
 Auto-hide slides the bitmap, not the window: bottom +Y, left −X, right +X. The glass-layer cache key must keep negative coordinates. Casting them with `as u32` collapses every position past the left edge to 0, and the plate stops while the icons keep sliding.
 

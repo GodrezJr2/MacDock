@@ -388,7 +388,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 tab.push(Row::Switch(Key::AltBacktick, "Alt+` switches between an app's windows"));
             }
             v.push(("", tab));
-            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SpotlightHotkey, "Alt+Space opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Docks on secondary monitors")]));
+            v.push(("", vec![Row::Switch(Key::WinSpotlight, "Windows key opens Spotlight"), Row::Switch(Key::SpotlightHotkey, "Alt+Space opens Spotlight"), Row::Switch(Key::SecondaryDocks, "Bottom dock on every monitor")]));
         }
         4 => {
             let mut a = vec![Row::Switch(Key::Genie, "Genie effect when minimizing")];

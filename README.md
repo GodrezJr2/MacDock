@@ -64,7 +64,7 @@ Same laptop, same wallpaper, a minute apart.
 - Launch **bounce**, and an attention bounce when an app flashes for you
 - Running dots, hover labels and red **unread badges**
 - Drag to reorder, drag out to remove, right-click for windows, Keep in Dock, Show in Explorer and Quit
-- **Dock position**: Left, Bottom or Right (Settings → Dock → Dock position screen, `DockPosition`). A side dock stacks its icons vertically and magnifies them toward the screen. The menu bar stays on top. The wireless-battery tile is a wide chip on the bottom and one square icon on a side dock
+- **Dock position**: Left, Bottom or Right (Settings → Dock → Dock position screen, `DockPosition`). A side dock stacks its icons vertically and magnifies them toward the screen, and it sits on the monitor at that edge of the desktop, not on every screen. The menu bar stays on top. The wireless-battery tile is a wide chip on the bottom and one square icon on a side dock
 - **Auto-hide**, and icons shrink once the dock reaches the screen edges. The dock slides off whichever edge it sits on
 - Icons sit on macOS-style squircle tiles; right-click → **Change Icon…** picks your own image
 - **Drop files** on an app icon to open them with it, or on the Trash to recycle them
@@ -252,7 +252,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, a folder (a click opens it), or `macdock:apps` for the Apps item |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
-| `DockPosition` | `"bottom"` | Dock edge: `"left"`, `"bottom"` or `"right"`. Left and right stack icons vertically and magnify them inward. The wireless-battery tile is a wide chip on the bottom and one square icon on a side |
+| `DockPosition` | `"bottom"` | Dock edge: `"left"`, `"bottom"` or `"right"`. Left and right stack icons vertically and magnify them inward, and the dock is only on the monitor at that edge of the desktop. The wireless-battery tile is a wide chip on the bottom and one square icon on a side |
 | `Magnify` | `1.75` | Size of the icon under the pointer, relative to rest |
 | `AutoHide` | `false` | Slide the dock away until the pointer touches its screen edge |
 | `Genie` | `true` | Genie minimize and restore |
@@ -263,7 +263,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `HideTaskbar` | `true` | Hide the Windows taskbar while MacDock runs |
 | `DesktopWidgets` | `true` | Clock, date, battery and system widgets on the desktop |
 | `DownloadsStack` | `true` | Downloads folder item next to the Trash |
-| `SecondaryDocks` | `true` | Show docks on secondary monitors (also toggleable in Settings) |
+| `SecondaryDocks` | `true` | A bottom dock on every monitor (Settings → "Bottom dock on every monitor"). A left or right dock stays on the outer monitor either way |
 | `DownloadsFolder` | your Downloads | Folder the stack lists, if it is not the Windows Downloads folder |
 | `ShowRecents` | `true` | The last 3 apps you quit, after a divider |
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
@@ -325,7 +325,7 @@ are read off the UI thread, and a sleeping NVIDIA GPU is left asleep instead of 
 
 - Built and tested on one machine: a Windows 11 laptop at 2560×1600, 125% scale, with an NVIDIA GPU.
   Other setups may show rough edges; issues are welcome.
-- The menu bar lives on the primary monitor. Docks appear on secondary monitors when **Docks on secondary monitors** is enabled in Settings; other monitors have no taskbar while MacDock runs.
+- The menu bar lives on the primary monitor. A bottom dock appears on the other monitors when **Bottom dock on every monitor** is on. A left dock is only on the leftmost monitor, and a right dock only on the rightmost. Other monitors have no taskbar while MacDock runs.
 - While the `^` tray flyout is open, a WinUI 3 app started at that moment can fail to start, because the
   tray host registers its own `Shell_TrayWnd`. The host only runs while that flyout is open.
 - GPU power needs an NVIDIA GPU; without one the breakdown shows CPU and the rest.

@@ -469,7 +469,9 @@ impl App {
             }
         }
         self.dock.settings_changed(&old, done);
-        if old.secondary_docks != self.dock.cfg.secondary_docks { self.reconcile_displays(); }
+        if old.secondary_docks != self.dock.cfg.secondary_docks || old.dock_position != self.dock.cfg.dock_position {
+            self.reconcile_displays();
+        }
         self.sync_config(self.dock.hwnd, done);
         self.apply_genie_timing();
         snow::set(self.dock.cfg.snowing());
@@ -477,8 +479,11 @@ impl App {
     }
 
     fn reconcile_displays(&mut self) {
-        self.dock.display = display::Display::primary();
-        let wanted = if self.dock.cfg.secondary_docks { display::secondary() } else { Vec::new() };
+        // a side dock is one strip, on the monitor at that edge of the desktop. A bottom dock stays on
+        // the primary, and SecondaryDocks adds the others.
+        let edge = config::DockEdge::parse(&self.dock.cfg.dock_position);
+        self.dock.place_on(display::dock_monitor(edge));
+        let wanted = if edge.vertical() || !self.dock.cfg.secondary_docks { Vec::new() } else { display::secondary() };
         self.secondary.retain_mut(|dock| {
             if let Some(d) = wanted.iter().find(|d| d.id == dock.display.id) {
                 if *d != dock.display { dock.display = *d; dock.apply_display(); }
