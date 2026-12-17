@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-17
+
 ### Added
 - Spring loading: hold dragged files over a running app's icon in the dock for a moment and its window comes up (out of the dock if minimized), so they can be dropped into it, as the Windows taskbar does (#34).
 - Settings → Animations → "Keep bouncing until a waiting app is opened" (`BounceUntilOpened` in config.json, off by default): an app asking for attention, such as a chat with a new message, keeps bouncing in the dock until you open it, instead of five times (#32).
@@ -484,7 +486,8 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/GodrezJr2/MacDock/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/GodrezJr2/MacDock/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/GodrezJr2/MacDock/compare/v0.7.2...v0.8.0
