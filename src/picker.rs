@@ -515,8 +515,14 @@ impl Picker {
         if self.keep.is_some_and(|(kx, ky, kw, kh)| x >= kx && x <= kx + kw && y >= ky && y <= ky + kh) {
             return true;
         }
+        // the way from the icon to the panel: up from a bottom dock, sideways from a left or right one
         let lane = 28.0 * s;
-        x >= a.left as f32 - lane && x <= a.right as f32 + lane && y >= py + ph && y <= a.bottom as f32 + 12.0 * s
+        let (top, bottom) = ((a.top as f32 - lane).min(py), (a.bottom as f32 + lane).max(py + ph));
+        match self.side {
+            1 => x >= a.left as f32 - 12.0 * s && x <= px && y >= top && y <= bottom,
+            -1 => x >= px + pw && x <= a.right as f32 + 12.0 * s && y >= top && y <= bottom,
+            _ => x >= a.left as f32 - lane && x <= a.right as f32 + lane && y >= py + ph && y <= a.bottom as f32 + 12.0 * s,
+        }
     }
 
     /// Look at the windows again: one that is gone leaves the row (the dock is told, the panel closes up), one
@@ -974,15 +980,41 @@ mod tests {
     }
 
     fn picker(n: usize, s: f32) -> Picker {
-        let (_, pos, size, lay) = layout(n, s, icon_at(900), MON, 0);
+        picker_at(n, s, icon_at(900), 0)
+    }
+
+    fn picker_at(n: usize, s: f32, anchor: RECT, side: i8) -> Picker {
+        let (_, pos, size, lay) = layout(n, s, anchor, MON, side);
         let now = Instant::now();
         let cells = (0..n)
             .map(|i| Cell { hwnd: 0, title: format!("Window {} - a rather long title to cut short", i + 1), text: None, thumb: None, src: (0, 0), still: None, closing: None })
             .collect();
         Picker {
-            hwnd: HWND::default(), cells, icon: None, s, pos, size, lay, anchor: icon_at(900), monitor: MON, side: 0, under: None, glass: None,
+            hwnd: HWND::default(), cells, icon: None, s, pos, size, lay, anchor, monitor: MON, side, under: None, glass: None,
             open: 1.0, closing: false, motion: true, hover: None, off_since: None, last: now, checked: now, dock: 0, surface: None,
             drawn: false, thumbs_at: None, keep: None,
+        }
+    }
+
+    #[test]
+    fn the_way_from_a_side_dock_icon_to_its_previews_keeps_them_open() {
+        // a left dock: the panel opens to the right of the icon, the pointer crosses the gap sideways
+        for (side, icon) in [(1i8, RECT { left: 4, top: 500, right: 100, bottom: 596 }), (-1, RECT { left: 1820, top: 500, right: 1916, bottom: 596 })] {
+            let p = picker_at(3, 1.5, icon, side);
+            let (px, py, pw, ph) = p.lay.panel;
+            let (px, py) = (px + p.pos.0 as f32, py + p.pos.1 as f32);
+            let mid_y = (icon.top + icon.bottom) / 2;
+            let (from, to) = if side > 0 { (icon.right as f32, px) } else { (px + pw, icon.left as f32) };
+            assert!(to > from, "side {side}: the panel overlaps the icon");
+            for k in 0..=10 {
+                let x = from + (to - from) * k as f32 / 10.0;
+                assert!(p.pointer_near(POINT { x: x as i32, y: mid_y }), "side {side}: closes at x {x} on the way");
+            }
+            // a diagonal towards the panel's far corner stays inside too
+            let corner_y = (py + ph - 4.0) as i32;
+            assert!(p.pointer_near(POINT { x: ((from + to) / 2.0) as i32, y: corner_y.min(mid_y + 150) }), "side {side}: diagonal");
+            // far above the icon, off the panel, is away
+            assert!(!p.pointer_near(POINT { x: ((from + to) / 2.0) as i32, y: (py - 200.0) as i32 }), "side {side}: far away");
         }
     }
 
