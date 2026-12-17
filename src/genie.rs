@@ -511,6 +511,9 @@ pub fn window_picture(h: HWND) -> Option<Pixmap> {
         })?;
         return crate::gfx::image_file(&f.to_string_lossy(), 4096);
     }
+    if unsafe { IsHungAppWindow(h) }.as_bool() {
+        return None; // PrintWindow would wait for it to paint, holding up the whole fan
+    }
     // not held to SNAP_W, a genie snapshot's limit: the fan shrinks the picture to a card anyway, and a window
     // wider than that (maximized on a 4K screen, or across two) came out as a grey card with only the icon (#36)
     grab_window(h, window_rect(h)?, FAN_MAX_W)

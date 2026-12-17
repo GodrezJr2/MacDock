@@ -382,8 +382,13 @@ impl Fan {
                 sc.spawn(move || {
                     // a minimized window's picture is a PNG decoded with WIC: COM on this thread, not borrowed
                     // from whichever other thread happens to have it
-                    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-                    crate::genie::window_picture(HWND(h as *mut _))
+                    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+                    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                    let pic = crate::genie::window_picture(HWND(h as *mut _));
+                    if com {
+                        unsafe { CoUninitialize() };
+                    }
+                    pic
                 })
             }).collect();
             jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
