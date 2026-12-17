@@ -162,8 +162,8 @@ notification-area icons (Discord, Steam, …).
   window is only there while it is up. It never comes up over exclusive full screen (a Direct3D game that owns
   the display), while a mouse button is held, or while the app has hidden or confined the pointer. Off (the
   default), the dock stays away until that app leaves.
-- Idle on the desktop: 0.03% of the CPU (about 1% of one core) and about 117 MB private memory. Most of that
-  memory is the one Direct3D device the live Liquid Glass and the GPU genie share (the Intel iGPU driver alone
+- Idle on the desktop: 0.03% of the CPU (about 1% of one core) and about 117 MB private memory (0.5.2, one
+  monitor; 0.8.4 on three monitors uses 160-170 MB). Most of that memory is the one Direct3D device the live Liquid Glass and the GPU genie share (the Intel iGPU driver alone
   reserves ~50 MB for it); the 13 MB of 0.1 had no live glass. Nothing redraws unless something is moving
   (see [Performance](#performance)).
 
@@ -190,7 +190,7 @@ what changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 The first build takes a few minutes because it compiles the dependencies.
 
-The result is one ~1.7 MB exe with no runtime to install; copy it wherever you like.
+The result is one ~2.6 MB exe with no runtime to install; copy it wherever you like.
 
 **Build from Ubuntu on WSL:** the checkout can live in Ubuntu on WSL2. MacDock still runs on Windows 11. WSL only compiles it. Keep the default Rust toolchain as the Linux host. Add the Windows target with `rustup target add`; `stable-x86_64-pc-windows-gnu` as the default toolchain is a Windows `rustc`, and it does not run in Ubuntu.
 
@@ -360,6 +360,11 @@ waits on Windows runs on its own thread, which is where the extra threads come f
 
 The genie, from `genie.log` on a 144 Hz panel with a 1920x960 window: a minimize runs 68-78 frames at 7.0-7.9 ms
 apart on average, and presenting a frame costs the CPU about 0.1 ms (the mesh is drawn on the GPU).
+
+0.8.4, measured on 17 Dec 2026 on three monitors with a side dock and a video playing behind it, two runs each
+against the build before its fan and Previews changes: 112 MB working set, 162-172 MB private memory, 40-41
+threads, and 11-12% of one core, both builds alike. That CPU is the live glass following the video at 30 frames a
+second; turn off Live glass in Settings and the plate uses the still frosted wallpaper instead. The exe is 2.6 MB.
 
 The C# version is kept at the tag [`csharp-final`](https://github.com/GodrezJr2/MacDock/tree/csharp-final).
 

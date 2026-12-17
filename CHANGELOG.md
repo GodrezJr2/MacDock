@@ -6,10 +6,14 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-17
+
 ### Added
 - Settings → Dock → "Dock position screen" (`DockPosition`, default `"bottom"`): Left, Bottom or Right.
   A side dock stacks its icons vertically and magnifies them toward the middle of the screen. The menu bar stays on top.
   Auto-hide and full-screen reveal slide off that edge. The genie, window fan, and previews open inward.
+  Beside a side dock the window fan's cards stand upright, so their titles read normally, and the Previews row stays
+  open while the pointer moves over to it.
   The wireless-battery tile stays a wide chip on the bottom dock and becomes one square icon on a side dock.
   A left dock is only on the leftmost monitor, and a right dock only on the rightmost. A bottom dock still appears on every monitor when "Bottom dock on every monitor" is on.
 
@@ -493,7 +497,8 @@ First public release: a macOS-style dock (magnification, genie minimize and rest
 attention bounce, recent apps and a Downloads stack) and menu bar (battery, Wi-Fi, Control Center, tray icons and
 AI usage flyouts) for Windows 11, written in Rust.
 
-[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/GodrezJr2/MacDock/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/GodrezJr2/MacDock/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/GodrezJr2/MacDock/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/GodrezJr2/MacDock/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/GodrezJr2/MacDock/compare/v0.8.0...v0.8.1
