@@ -56,6 +56,8 @@ const ATTENTION_CYCLE: f64 = 1.1;
 const LAUNCH_PERIOD: f64 = 0.62;
 /// seconds the pointer rests on an app with several windows before they fan out
 const FAN_DWELL: f64 = 0.4;
+/// Files held over a running app's icon this long bring its window up, to drop them into it (#34).
+const SPRING_DWELL: f64 = 0.8;
 /// how often the bottom edge is looked at while the dock is slid away, in ms
 const EDGE_MS: u32 = 60;
 /// seconds the pointer has to rest on the bottom edge before the dock comes up over a full-screen app: long
@@ -546,6 +548,8 @@ pub struct Dock {
     toast_job: Option<Arc<Mutex<Option<Vec<(String, i64)>>>>>,
     /// the item the pointer rests on, since when, and whether its window fan was opened this time
     fan_hover: Option<(String, Instant, bool)>,
+    /// files dragged over a running app's icon: which app, since when, and whether its window came up already
+    spring: Option<(String, Instant, bool)>,
     /// Christmas: the snow lying on the plate, brushed off by the pointer
     snow: crate::dock_snow::Pile,
     /// the device list generation and icon px the batteries tile was last drawn for
@@ -596,7 +600,7 @@ impl Dock {
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
-            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
+            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, spring: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
         }
     }
 
@@ -2229,7 +2233,12 @@ impl Dock {
             crate::dropfiles::set_zones(self.hwnd, zones);
         }
 
-        self.fan_tick(plate_bottom);
+        if self.drag_files {
+            self.spring_tick(); // no fan while files are held: they could not be dropped on it
+        } else {
+            self.spring = None;
+            self.fan_tick(plate_bottom);
+        }
         if self.cfg.festive() && self.cfg.snow {
             let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
             let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
@@ -2274,6 +2283,35 @@ impl Dock {
         if settled && self.hide == hide_target && !hovering && self.items.iter().all(|i| !i.leaving) {
             self.awake = false; // sleep in GetMessage until the pointer, a timer or a launch wakes us
         }
+    }
+
+    /// Spring loading, as the Windows taskbar and macOS do: files held over a running app's icon for a moment
+    /// bring its front window up (out of the icon if minimized), so they can be dropped into it. Raised, not
+    /// activated: the drag's source keeps the focus until the drop. Once per stay on the icon.
+    fn spring_tick(&mut self) {
+        let cand = self.hovered.filter(|&i| !self.items[i].leaving && !self.items[i].wins.is_empty());
+        let Some(i) = cand else {
+            self.spring = None;
+            return;
+        };
+        let key = self.items[i].key.clone();
+        match &mut self.spring {
+            Some((k, since, done)) if *k == key => {
+                if *done || since.elapsed().as_secs_f64() < SPRING_DWELL {
+                    return;
+                }
+                *done = true;
+            }
+            _ => {
+                self.spring = Some((key, Instant::now(), false));
+                return;
+            }
+        }
+        // the app's windows are in z-order: the first one on screen, else the last one used
+        let wins = &self.items[i].wins;
+        let h = wins.iter().find(|w| unsafe { !IsIconic(w.hwnd).as_bool() }).unwrap_or(&wins[0]).hwnd;
+        shell::restore(h);
+        shell::bring_up(h);
     }
 
     /// Rest on an app with two or more windows and they fan out above its icon (once per visit).
@@ -2751,7 +2789,11 @@ impl Dock {
             }
             DockEv::Toasts => self.poll_toasts(),
             DockEv::DragFiles(on) => {
+                if on && !self.drag_files {
+                    previews_hide(); // a fan or picker left open is no place to drop files
+                }
                 self.drag_files = on;
+                self.spring = None; // each drag springs afresh, even over the icon the last one ended on
                 if !on {
                     crate::dropfiles::set_zones(self.hwnd, Vec::new());
                 }

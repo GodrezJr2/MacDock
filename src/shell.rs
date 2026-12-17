@@ -736,6 +736,20 @@ pub fn raise(h: HWND) {
     }
 }
 
+/// Put a window in front of the others without activating it, from a process that is not in front: HWND_TOP is
+/// refused then (it returns success and does nothing), while a trip through the topmost band is let through and
+/// leaves the window at the top of the normal one. For a drag in progress, whose source keeps the focus.
+pub fn bring_up(h: HWND) {
+    unsafe {
+        if IsHungAppWindow(h).as_bool() {
+            return;
+        }
+        let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, f);
+        let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, f);
+    }
+}
+
 pub fn activate(h: HWND) {
     restore(h);
     unsafe {

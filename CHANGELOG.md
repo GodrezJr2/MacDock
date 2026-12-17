@@ -6,6 +6,9 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Spring loading: hold dragged files over a running app's icon in the dock for a moment and its window comes up (out of the dock if minimized), so they can be dropped into it, as the Windows taskbar does (#34).
+
 ### Fixed
 - Settings minimized with its yellow light no longer stays on screen as a picture that takes no clicks (it looked frozen); it now goes away and comes back working (#33).
 - The window fan shows a picture for a window wider than 2560 px (maximized on a 4K screen, or stretched over two) instead of a grey card with only the app's icon (#36).
