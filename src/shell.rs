@@ -744,9 +744,16 @@ pub fn bring_up(h: HWND) {
         if IsHungAppWindow(h).as_bool() {
             return;
         }
+        if IsIconic(h).as_bool() {
+            // back the way it was minimized from (maximized too), without taking the focus from the drag source
+            let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+        }
+        let on_top = GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
         let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
         let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, f);
-        let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, f);
+        if !on_top {
+            let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, f); // an always-on-top window stays so
+        }
     }
 }
 

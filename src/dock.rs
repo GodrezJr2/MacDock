@@ -2312,8 +2312,7 @@ impl Dock {
         // the app's windows are in z-order: the first one on screen, else the last one used
         let wins = &self.items[i].wins;
         let h = wins.iter().find(|w| unsafe { !IsIconic(w.hwnd).as_bool() }).unwrap_or(&wins[0]).hwnd;
-        shell::restore(h);
-        shell::bring_up(h);
+        shell::bring_up(h); // restores a minimized one too, without activating it
     }
 
     /// Rest on an app with two or more windows and they fan out above its icon (once per visit).
