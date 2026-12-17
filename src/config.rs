@@ -81,6 +81,8 @@ pub struct Config {
     pub live_glass: bool,
     /// An app's icon bounces while it starts, as on macOS (#18: some want it still).
     pub launch_bounce: bool,
+    /// An app asking for attention (a new message) keeps bouncing until it is opened, instead of five times (#32).
+    pub attention_repeat: bool,
     /// A colour laid over the dock's glass: "none" (clear, the default), "auto" (dark in Windows dark mode,
     /// light otherwise), "dark", "light" or "color" (dock_tint_color).
     pub dock_tint: String,
@@ -288,6 +290,7 @@ impl Default for Config {
             reduce_motion: false,
             live_glass: true,
             launch_bounce: true,
+            attention_repeat: false,
             dock_tint: "none".into(),
             dock_tint_color: "blue".into(),
             dock_tint_strength: 0.35,
@@ -364,6 +367,7 @@ impl Config {
         b("DockLiquidGlass", &mut c.live_glass);
         b("LiveGlass", &mut c.live_glass);
         b("LaunchBounce", &mut c.launch_bounce);
+        b("BounceUntilOpened", &mut c.attention_repeat);
         b("FullscreenReveal", &mut c.fullscreen_reveal);
         b("WindowDots", &mut c.window_dots);
         b("ClickCycles", &mut c.click_cycles);
@@ -489,6 +493,7 @@ impl Config {
             "ReduceMotion": self.reduce_motion,
             "LiveGlass": self.live_glass,
             "LaunchBounce": self.launch_bounce,
+            "BounceUntilOpened": self.attention_repeat,
             "DockTint": self.dock_tint,
             "DockTintColor": self.dock_tint_color,
             "DockTintStrength": self.dock_tint_strength,

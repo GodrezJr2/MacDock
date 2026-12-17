@@ -2152,8 +2152,10 @@ impl Dock {
             it.scale = approach(it.scale, target, k);
             it.presence = approach(it.presence, if it.leaving { 0.0 } else { 1.0 }, kp);
             if it.attention {
-                // stop once the user goes to the app, or after a few bounces like macOS does for a request
-                if it.wins.iter().any(|w| w.hwnd == fg) || it.attention_started.elapsed().as_secs_f64() > ATTENTION_CYCLE * 5.0 {
+                // stop once the user goes to the app (or its windows are gone), or after a few bounces like macOS
+                // does for a request, unless set to keep going until the app is opened (#32)
+                let timed_out = !self.cfg.attention_repeat && it.attention_started.elapsed().as_secs_f64() > ATTENTION_CYCLE * 5.0;
+                if it.wins.is_empty() || it.wins.iter().any(|w| w.hwnd == fg) || timed_out {
                     it.attention = false;
                 }
             }

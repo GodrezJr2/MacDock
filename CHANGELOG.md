@@ -8,6 +8,7 @@ Each release on GitHub uses its section from this file as its notes.
 
 ### Added
 - Spring loading: hold dragged files over a running app's icon in the dock for a moment and its window comes up (out of the dock if minimized), so they can be dropped into it, as the Windows taskbar does (#34).
+- Settings → Animations → "Keep bouncing until a waiting app is opened" (`BounceUntilOpened` in config.json, off by default): an app asking for attention, such as a chat with a new message, keeps bouncing in the dock until you open it, instead of five times (#32).
 
 ### Fixed
 - Settings minimized with its yellow light no longer stays on screen as a picture that takes no clicks (it looked frozen); it now goes away and comes back working (#33).

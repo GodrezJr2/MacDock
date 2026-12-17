@@ -49,6 +49,7 @@ pub enum Key {
     ReduceMotion,
     LiveGlass,
     LaunchBounce,
+    BounceUntilOpened,
     /// index into config::TINTS
     DockTint,
     /// index into config::TINT_COLORS
@@ -224,6 +225,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::ReduceMotion => Some(&mut c.reduce_motion),
         Key::LiveGlass => Some(&mut c.live_glass),
         Key::LaunchBounce => Some(&mut c.launch_bounce),
+        Key::BounceUntilOpened => Some(&mut c.attention_repeat),
     };
     match flag {
         Some(f) => {
@@ -243,6 +245,7 @@ pub fn reset_animations(c: &mut Config) {
     c.hide_speed = d.hide_speed;
     c.reduce_motion = d.reduce_motion;
     c.launch_bounce = d.launch_bounce;
+    c.attention_repeat = d.attention_repeat;
 }
 
 /// The settings in this window whose value differs from the default, with the default value.
@@ -388,6 +391,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
             ]));
             v.push(("", vec![
                 Row::Switch(Key::LaunchBounce, "Bounce icons while apps open"),
+                Row::Switch(Key::BounceUntilOpened, "Keep bouncing until a waiting app is opened"),
                 Row::Switch(Key::ReduceMotion, "Reduce motion"),
                 Row::Note("Reduce motion snaps the dock instead of animating it. Turn the Genie effect off to minimize with the Windows animation."),
             ]));
@@ -676,6 +680,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::ReduceMotion => b(c.reduce_motion),
         Key::LiveGlass => b(c.live_glass),
         Key::LaunchBounce => b(c.launch_bounce),
+        Key::BounceUntilOpened => b(c.attention_repeat),
     }
 }
 
@@ -684,11 +689,11 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 46] = [
+const ALL: [Key; 47] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
     Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
-    Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce,
+    Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce, Key::BounceUntilOpened,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::MenuBarSolid,
     Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
