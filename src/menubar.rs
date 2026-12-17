@@ -778,7 +778,7 @@ impl MenuBar {
     }
 
     /// Once per refresh (main.rs, next to the fullscreen check): is a maximized window under the bar? Asks Windows
-    /// only while the option is on, and only for the foreground window's rect; no hooks, no timer of its own.
+    /// only while the option is on (a walk over the top-level windows); no hooks, no timer of its own.
     pub fn poll_covered(&mut self) {
         if !self.solid_opt || self.hidden {
             return;
@@ -1432,38 +1432,63 @@ fn white(a: u8) -> Paint<'static> {
     p
 }
 
-/// The foreground window is a window of this monitor's width that reaches the bar's bottom edge: a maximized one
-/// (Windows keeps it under the AppBar space). GetWindowRect includes the invisible resize border, hence the slack.
+/// A maximized window is under the bar: an app window on the primary monitor, of its width, reaching the bar's
+/// bottom edge (Windows keeps a maximized window under the AppBar space). Any such window, not only the one in
+/// front: a small dialog, a floating window or the Start menu over a maximized app leaves the bar over that app,
+/// and asking only about the foreground window turned the bar clear for as long as one was open (#37).
 unsafe fn covers_bar(bar_px: i32) -> bool {
-    let fg = GetForegroundWindow();
-    if fg.0.is_null() || shell::window_pid(fg) == std::process::id() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
-        return false;
-    }
-    if GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
-        return false;
-    }
-    let mut cls = [0u16; 64];
-    let n = GetClassNameW(fg, &mut cls) as usize;
-    let cls = String::from_utf16_lossy(&cls[..n]);
-    if ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&cls.as_str()) {
-        return false;
-    }
     // the bar lives on the primary monitor only
     let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-    if MonitorFromWindow(fg, MONITOR_DEFAULTTONULL) != primary {
-        return false;
-    }
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if !GetMonitorInfoW(primary, &mut mi).as_bool() {
         return false;
     }
-    let mut r = RECT::default();
-    if GetWindowRect(fg, &mut r).is_err() {
+    let mut st = (mi.rcMonitor, bar_px, primary, std::process::id(), false);
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let st = &mut *(l.0 as *mut (RECT, i32, windows::Win32::Graphics::Gdi::HMONITOR, u32, bool));
+        if covers(h, st.0, st.1, st.2, st.3) {
+            st.4 = true;
+            return false.into(); // found one: stop
+        }
+        true.into()
+    }
+    let _ = EnumWindows(Some(each), LPARAM(&mut st as *mut _ as isize));
+    st.4
+}
+
+/// This window is an app's maximized window on the bar's monitor. GetWindowRect includes the invisible resize
+/// border, hence the slack.
+unsafe fn covers(h: HWND, m: RECT, bar_px: i32, primary: windows::Win32::Graphics::Gdi::HMONITOR, me: u32) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || shell::window_pid(h) == me {
         return false;
     }
-    let m = mi.rcMonitor;
+    // tool windows, and click-through overlays the size of the screen (a GPU vendor's overlay) are no app
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0) as isize != 0 {
+        return false;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(h, &mut r).is_err() {
+        return false;
+    }
     const SLACK: i32 = 16; // the invisible border of a maximized window
-    r.left <= m.left + SLACK && r.right >= m.right - SLACK && r.top <= m.top + bar_px + 2 && r.bottom > m.top + bar_px
+    if !(r.left <= m.left + SLACK && r.right >= m.right - SLACK && r.top <= m.top + bar_px + 2 && r.bottom > m.top + bar_px) {
+        return false;
+    }
+    if MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != primary {
+        return false;
+    }
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(h, &mut cls) as usize;
+    let cls = String::from_utf16_lossy(&cls[..n]);
+    if ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"].contains(&cls.as_str()) {
+        return false;
+    }
+    // on another virtual desktop, or a suspended store app: there but not shown
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+    cloaked == 0
 }
 
 fn draw_logo(pm: &mut Pixmap, x: f32, mid: f32, dpi: f32) {

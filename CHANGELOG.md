@@ -9,6 +9,7 @@ Each release on GitHub uses its section from this file as its notes.
 ### Fixed
 - Settings minimized with its yellow light no longer stays on screen as a picture that takes no clicks (it looked frozen); it now goes away and comes back working (#33).
 - The window fan shows a picture for a window wider than 2560 px (maximized on a 4K screen, or stretched over two) instead of a grey card with only the app's icon (#36).
+- With "Solid menu bar when a window is maximized" on, the bar stays solid while a small window, a dialog or the Start menu is in front of the maximized app, instead of turning clear until it closes (#37).
 
 ## [0.8.2] - 2026-12-15
 
