@@ -6,6 +6,13 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Dock → "Dock position screen" (`DockPosition`, default `"bottom"`): Left, Bottom or Right.
+  A side dock stacks its icons vertically and magnifies them toward the middle of the screen. The menu bar stays on top.
+  Auto-hide and full-screen reveal slide off that edge. The genie, window fan, and previews open inward.
+  The wireless-battery tile stays a wide chip on the bottom dock and becomes one square icon on a side dock.
+  A left dock is only on the leftmost monitor, and a right dock only on the rightmost. A bottom dock still appears on every monitor when "Bottom dock on every monitor" is on.
+
 ## [0.8.3] - 2026-12-17
 
 ### Added

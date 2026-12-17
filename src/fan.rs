@@ -36,6 +36,8 @@ pub struct Request {
     pub motion: bool,
     /// the dock window to tell which window was picked
     pub dock: isize,
+    /// 0 above the icon, 1 to its right (a left dock), -1 to its left (a right dock)
+    pub side: i8,
 }
 
 /// Posted to the dock when a card is clicked; wparam is the window.
@@ -131,6 +133,7 @@ struct Fan {
     off_since: Option<Instant>,
     last: Instant,
     dock: isize,
+    side: i8,
     surface: Option<Surface>,
     drawn: bool,
 }
@@ -163,10 +166,17 @@ fn angles(n: usize) -> Vec<f32> {
 
 /// Where a card at this angle on the arc around the pivot (radius r) sits, lifted (0..1) towards the
 /// outside and turned a little upright.
-fn pose_on_arc(pivot: (f32, f32), r: f32, angle: f32, lift: f32, lift_px: f32) -> Pose {
+fn pose_on_arc(pivot: (f32, f32), r: f32, angle: f32, lift: f32, lift_px: f32, side: i8) -> Pose {
     let a = angle.to_radians();
     let d = r + lift * lift_px;
-    Pose { x: pivot.0 + d * a.sin(), y: pivot.1 - d * a.cos(), angle: angle * (1.0 - 0.3 * lift), scale: 1.0 + 0.07 * lift, alpha: 1.0 }
+    let (ox, oy) = (d * a.sin(), -d * a.cos());
+    let spin = angle * (1.0 - 0.3 * lift);
+    let (x, y, spin) = match side {
+        1 => (pivot.0 - oy, pivot.1 + ox, spin + 90.0),
+        -1 => (pivot.0 + oy, pivot.1 - ox, spin - 90.0),
+        _ => (pivot.0 + ox, pivot.1 + oy, spin),
+    };
+    Pose { x, y, angle: spin, scale: 1.0 + 0.07 * lift, alpha: 1.0 }
 }
 
 fn transform(p: &Pose, w: f32, h: f32) -> Transform {
@@ -310,7 +320,7 @@ impl Fan {
     fn pose(&self, i: usize) -> Pose {
         let n = self.cards.len();
         let c = &self.cards[i];
-        let rest = pose_on_arc(self.pivot, RADIUS * self.s, c.angle, c.lift, LIFT * self.s);
+        let rest = pose_on_arc(self.pivot, RADIUS * self.s, c.angle, c.lift, LIFT * self.s, self.side);
         // the outer cards trail a little behind the middle ones
         let mid = (n as f32 - 1.0) / 2.0;
         let lag = if n > 1 { (i as f32 - mid).abs() / mid.max(1.0) * 0.3 } else { 0.0 };
@@ -339,7 +349,7 @@ impl Fan {
 
     /// Card i where it rests in the hand, not lifted.
     fn rest_pose(&self, i: usize) -> Pose {
-        pose_on_arc(self.pivot, RADIUS * self.s, self.cards[i].angle, 0.0, LIFT * self.s)
+        pose_on_arc(self.pivot, RADIUS * self.s, self.cards[i].angle, 0.0, LIFT * self.s, self.side)
     }
 
     fn contains(&self, i: usize, p: &Pose, x: f32, y: f32, slack: f32) -> bool {
@@ -373,6 +383,7 @@ impl Fan {
         self.s = s;
         self.motion = r.motion;
         self.dock = r.dock;
+        self.side = r.side;
         self.anchor = r.anchor;
         // back window on the left, the front one on the right and on top
         let wins: Vec<(isize, String)> = r.wins.into_iter().take(MAX_CARDS).rev().collect();
@@ -419,15 +430,25 @@ impl Fan {
         let (s, anchor) = (self.s, self.anchor);
         // lay the hand out in screen px with its pivot under the icon, then lift it clear of the icon
         let rr = RADIUS * s;
+        let side = self.side;
         let ax = (anchor.left + anchor.right) as f32 / 2.0;
-        let mut pivot = (ax, rr);
+        let ay = (anchor.top + anchor.bottom) as f32 / 2.0;
+        let mut pivot = if side == 0 { (ax, rr) } else { (ax, ay) };
         let all = |pivot: (f32, f32), lift: f32| -> Vec<Point> {
             self.cards.iter().flat_map(|c| {
-                corners(&pose_on_arc(pivot, rr, c.angle, lift, LIFT * s), c.img.width() as f32, c.img.height() as f32)
+                corners(&pose_on_arc(pivot, rr, c.angle, lift, LIFT * s, side), c.img.width() as f32, c.img.height() as f32)
             }).collect()
         };
-        let low = all(pivot, 0.0).iter().map(|p| p.y).fold(f32::MIN, f32::max);
-        pivot.1 += anchor.top as f32 - GAP * s - low;
+        if side == 0 {
+            let low = all(pivot, 0.0).iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            pivot.1 += anchor.top as f32 - GAP * s - low;
+        } else if side > 0 {
+            let edge = all(pivot, 0.0).iter().map(|p| p.x).fold(f32::MAX, f32::min);
+            pivot.0 += anchor.right as f32 + GAP * s - edge;
+        } else {
+            let edge = all(pivot, 0.0).iter().map(|p| p.x).fold(f32::MIN, f32::max);
+            pivot.0 += anchor.left as f32 - GAP * s - edge;
+        }
         let mut pts = all(pivot, 0.0);
         pts.extend(all(pivot, 1.0));
         let m = MARGIN * s;
@@ -490,7 +511,12 @@ impl Fan {
             return true;
         }
         let lane = 24.0 * s;
-        if x >= a.left as f32 - lane && x <= a.right as f32 + lane && y >= self.low - 40.0 * s && y <= a.top as f32 {
+        let along = match self.side {
+            1 => x >= a.right as f32 && x <= a.right as f32 + lane + 80.0 * s && y >= a.top as f32 - lane && y <= a.bottom as f32 + lane,
+            -1 => x <= a.left as f32 && x >= a.left as f32 - lane - 80.0 * s && y >= a.top as f32 - lane && y <= a.bottom as f32 + lane,
+            _ => x >= a.left as f32 - lane && x <= a.right as f32 + lane && y >= self.low - 40.0 * s && y <= a.top as f32,
+        };
+        if along {
             return true;
         }
         self.card_at(x - self.pos.0 as f32, y - self.pos.1 as f32, 18.0 * s).is_some()
@@ -639,7 +665,7 @@ pub fn start() {
         STATE.with(|st| {
             *st.borrow_mut() = Some(Fan {
                 hwnd, cards: Vec::new(), s: 1.0, pos: (0, 0), size: (1, 1), pivot: (0.0, 0.0), anchor: RECT::default(), low: 0.0,
-                open: 0.0, closing: false, motion: true, hovered: None, top: None, off_since: None, last: Instant::now(), dock: 0,
+                open: 0.0, closing: false, motion: true, hovered: None, top: None, off_since: None, last: Instant::now(), dock: 0, side: 0,
                 surface: None, drawn: false,
             })
         });
@@ -695,8 +721,8 @@ mod tests {
 
     #[test]
     fn a_lifted_card_moves_outwards() {
-        let rest = pose_on_arc((0.0, 1000.0), 600.0, 10.0, 0.0, 30.0);
-        let up = pose_on_arc((0.0, 1000.0), 600.0, 10.0, 1.0, 30.0);
+        let rest = pose_on_arc((0.0, 1000.0), 600.0, 10.0, 0.0, 30.0, 0);
+        let up = pose_on_arc((0.0, 1000.0), 600.0, 10.0, 1.0, 30.0, 0);
         assert!(up.x > rest.x && up.y < rest.y);
         assert!(up.angle.abs() < rest.angle.abs());
     }
@@ -724,7 +750,7 @@ mod tests {
         let mut f = Fan {
             hwnd: HWND::default(), cards, s, pos: (0, 0), size: (1, 1), pivot: (0.0, 0.0),
             anchor: RECT { left: 1200, top: 1840, right: 1290, bottom: 1930 }, low: 0.0, open: 1.0, closing: false, motion: true,
-            hovered: Some(2), top: Some(2), off_since: None, last: Instant::now(), dock: 0, surface: None, drawn: false,
+            hovered: Some(2), top: Some(2), off_since: None, last: Instant::now(), dock: 0, side: 0, surface: None, drawn: false,
         };
         f.layout(RECT { left: 0, top: 0, right: 2560, bottom: 2000 });
         f.open = 1.0;
@@ -750,7 +776,7 @@ mod tests {
         let mut f = Fan {
             hwnd: HWND::default(), cards, s, pos: (0, 0), size: (1, 1), pivot: (0.0, 0.0),
             anchor: RECT { left: 1000, top: 1400, right: 1060, bottom: 1460 }, low: 0.0, open: 1.0, closing: false, motion: true,
-            hovered: None, top: None, off_since: None, last: Instant::now(), dock: 0, surface: None, drawn: false,
+            hovered: None, top: None, off_since: None, last: Instant::now(), dock: 0, side: 0, surface: None, drawn: false,
         };
         f.layout(RECT { left: 0, top: 0, right: 2560, bottom: 1600 });
         f.open = 1.0;

@@ -167,6 +167,7 @@ struct Picker {
     lay: Layout,
     anchor: RECT,  // the icon, screen px
     monitor: RECT, // screen px
+    side: i8,      // 0 above, 1 to the right, -1 to the left
     /// what was on the screen under the window when it opened, blurred: what the glass shows
     under: Option<Pixmap>,
     /// shadow and glass panel for the current layout
@@ -216,7 +217,7 @@ fn hwnd_of(h: isize) -> HWND {
 /// How many windows fit, and the row laid out for them: the window (screen px, with room for the shadow) and
 /// the panel, cells and picture boxes inside it. The panel sits above the icon, centred on it, kept on the
 /// screen; cells shrink (to MIN_SHRINK) before windows are left out.
-fn layout(n: usize, s: f32, anchor: RECT, monitor: RECT) -> (usize, (i32, i32), (u32, u32), Layout) {
+fn layout(n: usize, s: f32, anchor: RECT, monitor: RECT, side: i8) -> (usize, (i32, i32), (u32, u32), Layout) {
     let room = (monitor.right - monitor.left) as f32 - 2.0 * (EDGE + PANEL_PAD) * s;
     let full = CELL_W * s;
     let n = n.clamp(1, ((room / (full * MIN_SHRINK)).floor() as usize).max(1));
@@ -225,7 +226,7 @@ fn layout(n: usize, s: f32, anchor: RECT, monitor: RECT) -> (usize, (i32, i32), 
     let cell_h = (2.0 * CELL_PAD + HEAD_H) * s + thumb_h;
     let (pw, ph) = (n as f32 * cell_w + 2.0 * PANEL_PAD * s, cell_h + 2.0 * PANEL_PAD * s);
     let m = (MARGIN * s).ceil();
-    let (pos, panel) = place(pw, ph, m, s, anchor, monitor);
+    let (pos, panel) = place(pw, ph, m, s, anchor, monitor, side);
     let size = ((pw + 2.0 * m).ceil() as u32, (ph + 2.0 * m).ceil() as u32);
     let thumb = (CELL_PAD * s, (CELL_PAD + HEAD_H) * s, cell_w - 2.0 * CELL_PAD * s, thumb_h);
     (n, pos, size, Layout { panel: (panel.0, panel.1, pw, ph), cell_w, cell_h, thumb })
@@ -233,12 +234,23 @@ fn layout(n: usize, s: f32, anchor: RECT, monitor: RECT) -> (usize, (i32, i32), 
 
 /// A panel of this size above the icon: the window's place on screen with `m` px around the panel, and the
 /// panel's corner inside it.
-fn place(pw: f32, ph: f32, m: f32, s: f32, anchor: RECT, monitor: RECT) -> ((i32, i32), (f32, f32)) {
-    let centre = (anchor.left + anchor.right) as f32 / 2.0;
-    let (lo, hi) = (monitor.left as f32 + EDGE * s, monitor.right as f32 - EDGE * s - pw);
-    let left = (centre - pw / 2.0).min(hi).max(lo).round();
-    let top = (anchor.top as f32 - GAP * s - ph).max(monitor.top as f32 + EDGE * s).round();
-    (((left - m) as i32, (top - m) as i32), (m, m))
+fn place(pw: f32, ph: f32, m: f32, s: f32, anchor: RECT, monitor: RECT, side: i8) -> ((i32, i32), (f32, f32)) {
+    if side == 0 {
+        let centre = (anchor.left + anchor.right) as f32 / 2.0;
+        let (lo, hi) = (monitor.left as f32 + EDGE * s, monitor.right as f32 - EDGE * s - pw);
+        let left = (centre - pw / 2.0).min(hi).max(lo).round();
+        let top = (anchor.top as f32 - GAP * s - ph).max(monitor.top as f32 + EDGE * s).round();
+        return (((left - m) as i32, (top - m) as i32), (m, m));
+    }
+    let cy = (anchor.top + anchor.bottom) as f32 / 2.0;
+    let (lo, hi) = (monitor.top as f32 + EDGE * s, monitor.bottom as f32 - EDGE * s - ph);
+    let top = (cy - ph / 2.0).min(hi).max(lo).round();
+    let left = if side > 0 {
+        (anchor.right as f32 + GAP * s).min(monitor.right as f32 - EDGE * s - pw).max(monitor.left as f32 + EDGE * s)
+    } else {
+        (anchor.left as f32 - GAP * s - pw).max(monitor.left as f32 + EDGE * s).min(monitor.right as f32 - EDGE * s - pw)
+    };
+    (((left - m).round() as i32, (top - m) as i32), (m, m))
 }
 
 /// A box of `bw` x `bh` at (`bx`, `by`) with a `sw` x `sh` picture fitted into it: centred, shrunk to fit, never
@@ -356,13 +368,13 @@ impl Picker {
             }
         }
         let s = r.scale.max(0.5);
-        (self.s, self.motion, self.dock, self.anchor, self.monitor, self.icon) = (s, r.motion, r.dock, r.anchor, r.monitor, r.icon);
+        (self.s, self.motion, self.dock, self.anchor, self.monitor, self.icon, self.side) = (s, r.motion, r.dock, r.anchor, r.monitor, r.icon, r.side);
         let wins: Vec<(isize, String)> = r.wins.into_iter().filter(|(h, _)| unsafe { IsWindow(hwnd_of(*h)) }.as_bool()).collect();
         if wins.is_empty() {
             self.finish();
             return;
         }
-        let (n, pos, size, lay) = layout(wins.len(), s, self.anchor, self.monitor);
+        let (n, pos, size, lay) = layout(wins.len(), s, self.anchor, self.monitor, self.side);
         (self.pos, self.size, self.lay) = (pos, size, lay);
         self.under = gfx::capture_screen(pos.0, pos.1, size.0, size.1).map(|mut p| {
             gfx::blur(&mut p, 30.0 * s);
@@ -560,9 +572,9 @@ impl Picker {
     /// The row got shorter: the same cells in a narrower panel, in the same window (so the glass still has the
     /// screen behind it to show).
     fn relayout(&mut self) {
-        let (_, _, _, lay) = layout(self.cells.len(), self.s, self.anchor, self.monitor);
+        let (_, _, _, lay) = layout(self.cells.len(), self.s, self.anchor, self.monitor, self.side);
         let m = (MARGIN * self.s).ceil();
-        let ((wx, wy), _) = place(lay.panel.2, lay.panel.3, m, self.s, self.anchor, self.monitor);
+        let ((wx, wy), _) = place(lay.panel.2, lay.panel.3, m, self.s, self.anchor, self.monitor, self.side);
         // the new panel, in the window as it stands
         let panel = ((wx - self.pos.0) as f32 + m, (wy - self.pos.1) as f32 + m, lay.panel.2, lay.panel.3);
         let fits = panel.0 >= 0.0 && panel.1 >= 0.0 && panel.0 + panel.2 <= self.size.0 as f32 && panel.1 + panel.3 <= self.size.1 as f32;
@@ -571,7 +583,7 @@ impl Picker {
             let wins: Vec<(isize, String)> = self.cells.iter().map(|c| (c.hwnd, c.title.clone())).collect();
             let r = Request {
                 key: KEY.lock().unwrap().clone(), wins, icon: self.icon.take(), anchor: self.anchor, monitor: self.monitor,
-                scale: self.s, motion: false, dock: self.dock,
+                scale: self.s, motion: false, dock: self.dock, side: self.side,
             };
             let motion = self.motion;
             self.start(r);
@@ -816,7 +828,7 @@ pub fn start() {
         STATE.with(|st| {
             *st.borrow_mut() = Some(Picker {
                 hwnd, cells: Vec::new(), icon: None, s: 1.0, pos: (0, 0), size: (1, 1), lay: Layout::default(), anchor: RECT::default(),
-                monitor: RECT::default(), under: None, glass: None, open: 0.0, closing: false, motion: true, hover: None, off_since: None,
+                monitor: RECT::default(), side: 0, under: None, glass: None, open: 0.0, closing: false, motion: true, hover: None, off_since: None,
                 last: now, checked: now, dock: 0, surface: None, drawn: false, thumbs_at: None, keep: None,
             })
         });
@@ -890,7 +902,7 @@ mod tests {
     #[test]
     fn the_panel_sits_above_the_icon_centred_on_it() {
         let s = 1.5;
-        let (n, pos, size, lay) = layout(3, s, icon_at(900), MON);
+        let (n, pos, size, lay) = layout(3, s, icon_at(900), MON, 0);
         assert_eq!(n, 3);
         let (px, py, pw, ph) = lay.panel;
         // centred on the icon's middle, its bottom GAP above the icon's top
@@ -908,7 +920,7 @@ mod tests {
     fn it_stays_on_the_screen_beside_an_icon_at_the_edge() {
         let s = 1.5;
         for x in [0, 1824] {
-            let (_, pos, _, lay) = layout(4, s, icon_at(x), MON);
+            let (_, pos, _, lay) = layout(4, s, icon_at(x), MON, 0);
             let left = pos.0 as f32 + lay.panel.0;
             assert!(left >= EDGE * s - 1.0, "left {left}");
             assert!(left + lay.panel.2 <= 1920.0 - EDGE * s + 1.0, "right {}", left + lay.panel.2);
@@ -919,14 +931,14 @@ mod tests {
     fn many_windows_shrink_the_cells_and_then_drop_out() {
         let s = 1.5;
         // nine cells do not fit 1920 px at full size (9 x 312): they shrink, all nine stay
-        let (n, pos, _, lay) = layout(9, s, icon_at(900), MON);
+        let (n, pos, _, lay) = layout(9, s, icon_at(900), MON, 0);
         assert_eq!(n, 9);
         assert!(lay.cell_w < CELL_W * s && lay.cell_w >= CELL_W * s * MIN_SHRINK);
         assert!(pos.0 as f32 + lay.panel.0 + lay.panel.2 <= 1920.0);
         // the picture box shrinks with the cell
         assert!(lay.thumb.3 < THUMB_H * s);
         // far too many: the cells stop at half size and the rest are left out
-        let (n, _, _, lay) = layout(40, s, icon_at(900), MON);
+        let (n, _, _, lay) = layout(40, s, icon_at(900), MON, 0);
         assert!(n < 40 && n >= 10, "n {n}");
         assert!(lay.cell_w >= (CELL_W * s * MIN_SHRINK).floor());
     }
@@ -937,11 +949,11 @@ mod tests {
         // the screen capture it was made from (relayout relies on this)
         let s = 1.25;
         for x in [0, 300, 900, 1824] {
-            let (_, pos, size, _) = layout(5, s, icon_at(x), MON);
+            let (_, pos, size, _) = layout(5, s, icon_at(x), MON, 0);
             let m = (MARGIN * s).ceil();
             for n in (1..5).rev() {
-                let (_, _, _, lay) = layout(n, s, icon_at(x), MON);
-                let ((wx, wy), _) = place(lay.panel.2, lay.panel.3, m, s, icon_at(x), MON);
+                let (_, _, _, lay) = layout(n, s, icon_at(x), MON, 0);
+                let ((wx, wy), _) = place(lay.panel.2, lay.panel.3, m, s, icon_at(x), MON, 0);
                 let (px, py) = ((wx - pos.0) as f32 + m, (wy - pos.1) as f32 + m);
                 assert!(px >= 0.0 && py >= 0.0, "icon {x}, {n} cells: {px},{py}");
                 assert!(px + lay.panel.2 <= size.0 as f32 && py + lay.panel.3 <= size.1 as f32, "icon {x}, {n} cells");
@@ -962,13 +974,13 @@ mod tests {
     }
 
     fn picker(n: usize, s: f32) -> Picker {
-        let (_, pos, size, lay) = layout(n, s, icon_at(900), MON);
+        let (_, pos, size, lay) = layout(n, s, icon_at(900), MON, 0);
         let now = Instant::now();
         let cells = (0..n)
             .map(|i| Cell { hwnd: 0, title: format!("Window {} - a rather long title to cut short", i + 1), text: None, thumb: None, src: (0, 0), still: None, closing: None })
             .collect();
         Picker {
-            hwnd: HWND::default(), cells, icon: None, s, pos, size, lay, anchor: icon_at(900), monitor: MON, under: None, glass: None,
+            hwnd: HWND::default(), cells, icon: None, s, pos, size, lay, anchor: icon_at(900), monitor: MON, side: 0, under: None, glass: None,
             open: 1.0, closing: false, motion: true, hover: None, off_since: None, last: now, checked: now, dock: 0, surface: None,
             drawn: false, thumbs_at: None, keep: None,
         }

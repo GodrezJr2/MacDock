@@ -159,13 +159,14 @@ impl App {
     }
 
     /// The dock icon a window belongs to, in screen pixels.
-    fn icon_for(&mut self, h: HWND, source: Option<HWND>) -> genie::R {
+    fn icon_for(&mut self, h: HWND, source: Option<HWND>) -> (genie::R, genie::Pour) {
         use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
         let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
         let dock = self.secondary.iter_mut().find(|d| source.map_or(d.display.id == mon, |src| d.hwnd == src)).unwrap_or(&mut self.dock);
+        let pour = dock.pour();
         let (x, y, w, hh) = dock.icon_rect_for(h);
         let d = dock.dpi;
-        genie::R { x: x * d, y: y * d, w: w * d, h: hh * d }
+        (genie::R { x: x * d, y: y * d, w: w * d, h: hh * d }, pour)
     }
 
     /// Show desktop (Win+D, the three-finger swipe down) lifts the desktop window into the topmost band,
@@ -195,16 +196,16 @@ impl App {
             Act::OpenLaunchpad => self.open_launchpad(),
             Act::Fullscreen => self.update_fullscreen(),
             Act::Minimize { fg, wins } => {
-                let icon = self.icon_for(fg, Some(source));
+                let (icon, pour) = self.icon_for(fg, Some(source));
                 match self.genie.as_mut() {
-                    Some(g) => g.minimize_from_dock(fg, wins, icon),
+                    Some(g) => g.minimize_from_dock(fg, wins, icon, pour),
                     None => genie::minimize_all(&wins),
                 }
             }
             Act::Restore { front, minimized } => {
-                let icon = self.icon_for(front, Some(source));
+                let (icon, pour) = self.icon_for(front, Some(source));
                 match self.genie.as_mut() {
-                    Some(g) => g.restore(front, minimized, icon),
+                    Some(g) => g.restore(front, minimized, icon, pour),
                     None => genie::restore_async(front, minimized),
                 }
             }
@@ -468,7 +469,9 @@ impl App {
             }
         }
         self.dock.settings_changed(&old, done);
-        if old.secondary_docks != self.dock.cfg.secondary_docks { self.reconcile_displays(); }
+        if old.secondary_docks != self.dock.cfg.secondary_docks || old.dock_position != self.dock.cfg.dock_position {
+            self.reconcile_displays();
+        }
         self.sync_config(self.dock.hwnd, done);
         self.apply_genie_timing();
         snow::set(self.dock.cfg.snowing());
@@ -476,8 +479,11 @@ impl App {
     }
 
     fn reconcile_displays(&mut self) {
-        self.dock.display = display::Display::primary();
-        let wanted = if self.dock.cfg.secondary_docks { display::secondary() } else { Vec::new() };
+        // a side dock is one strip, on the monitor at that edge of the desktop. A bottom dock stays on
+        // the primary, and SecondaryDocks adds the others.
+        let edge = config::DockEdge::parse(&self.dock.cfg.dock_position);
+        self.dock.place_on(display::dock_monitor(edge));
+        let wanted = if edge.vertical() || !self.dock.cfg.secondary_docks { Vec::new() } else { display::secondary() };
         self.secondary.retain_mut(|dock| {
             if let Some(d) = wanted.iter().find(|d| d.id == dock.display.id) {
                 if *d != dock.display { dock.display = *d; dock.apply_display(); }
@@ -582,8 +588,8 @@ impl App {
             }
             Ev::MinimizeStart(h) => {
                 if self.genie.is_some() {
-                    let icon = self.icon_for(HWND(h as *mut _), None);
-                    self.genie.as_mut().unwrap().on_minimize_start(HWND(h as *mut _), icon);
+                    let (icon, pour) = self.icon_for(HWND(h as *mut _), None);
+                    self.genie.as_mut().unwrap().on_minimize_start(HWND(h as *mut _), icon, pour);
                 }
             }
             Ev::Bar(be) => {

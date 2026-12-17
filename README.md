@@ -45,8 +45,8 @@ Same laptop, same wallpaper, a minute apart.
 | **Liquid Glass dock** | The plate shows the real windows behind it (live capture), bent at the rim like macOS 26, not a blurred wallpaper copy |
 | **Alt+Tab like Cmd+Tab** | One icon per app, most recent first, on a dark frosted panel. A quick tap flips to the previous app without the panel |
 | **Drop files, widgets, recents** | Files dropped on an app icon open in it, on the Trash they are recycled; desktop widgets; the last 3 apps and a Downloads stack by the Trash |
-| **Several windows of one app** | Middle click or Shift+click a running app for a new window; its menu has New Window, Show All Windows, Minimize All and Close All Windows. Optional, in Settings → Dock: a row of live previews on hover instead of the fan (click one to go to it, × or a middle click to close it), a dot per window under the icon, and a click on the app in front that steps through its windows |
-| **Dock over full-screen apps** | Optional (Settings → Dock → "Show dock over full-screen apps"): rest the pointer on the bottom edge and the dock slides up over a browser in F11 or a full-screen video, then away again when you leave |
+| **Several windows of one app** | Middle click or Shift+click a running app for a new window; its menu has New Window, Show All Windows, Minimize All and Close All Windows. Optional, in Settings → Dock: a row of live previews on hover instead of the fan (click one to go to it, × or a middle click to close it), a dot per window on the screen-edge side of the icon, and a click on the app in front that steps through its windows |
+| **Dock over full-screen apps** | Optional (Settings → Dock → "Show dock over full-screen apps"): rest the pointer on the dock's screen edge and it slides in over a browser in F11 or a full-screen video, then away again when you leave |
 
 <img src="docs/switcher.jpg" alt="The Alt+Tab switcher: Terminal, Task Manager, Discord (selected), File Explorer and Chrome on a dark frosted panel" width="100%">
 
@@ -64,7 +64,8 @@ Same laptop, same wallpaper, a minute apart.
 - Launch **bounce**, and an attention bounce when an app flashes for you
 - Running dots, hover labels and red **unread badges**
 - Drag to reorder, drag out to remove, right-click for windows, Keep in Dock, Show in Explorer and Quit
-- **Auto-hide**, and icons shrink once the dock reaches the screen edges
+- **Dock position**: Left, Bottom or Right (Settings → Dock → Dock position screen, `DockPosition`). A side dock stacks its icons vertically and magnifies them toward the screen, and it sits on the monitor at that edge of the desktop, not on every screen. The menu bar stays on top. The wireless-battery tile is a wide chip on the bottom and one square icon on a side dock
+- **Auto-hide**, and icons shrink once the dock reaches the screen edges. The dock slides off whichever edge it sits on
 - Icons sit on macOS-style squircle tiles; right-click → **Change Icon…** picks your own image
 - **Drop files** on an app icon to open them with it, or on the Trash to recycle them
 - **Recent apps** (the last 3 you quit) after a divider, and a **Downloads stack** next to the Trash
@@ -77,7 +78,7 @@ Same laptop, same wallpaper, a minute apart.
 
 The window you minimize is snapshotted at full resolution and drawn on the GPU as a 128-row mesh (Direct3D 11,
 4x MSAA, mipmapped), with rounded corners and a soft shadow like the real window, then squeezed and poured into
-its icon. Every frame is timed to the display's refresh, so it steps evenly at 144 Hz. When the dock minimizes
+its icon. From a side dock the window pours in from that edge. Every frame is timed to the display's refresh, so it steps evenly at 144 Hz. When the dock minimizes
 or restores all of an app's windows, each one gets its own genie, cascading into (and out of) the icon. Restore
 from the dock plays it backwards and dissolves into the real window. Windows' own minimize animation is
 switched off while MacDock runs and comes back when it quits.
@@ -155,8 +156,8 @@ notification-area icons (Discord, Steam, …).
 - With `MenuBarFullscreen` on, the menu bar stays up, on top, over a full-screen app that is a window (a
   browser in F11, a full-screen video), on a dark strip of its own so it reads over whatever the app shows.
   Off (the default), it goes away with the dock until that app leaves.
-- With `FullscreenReveal` on, resting the pointer on the bottom edge for a quarter of a second over a
-  full-screen app that is a window (a browser in F11, a full-screen video, a borderless game) slides the dock up
+- With `FullscreenReveal` on, resting the pointer on the dock's screen edge for a quarter of a second over a
+  full-screen app that is a window (a browser in F11, a full-screen video, a borderless game) slides the dock in
   over it, as on macOS; it slides away again when the pointer leaves. The app keeps the focus and the dock's
   window is only there while it is up. It never comes up over exclusive full screen (a Direct3D game that owns
   the display), while a mouse button is held, or while the app has hidden or confined the pointer. Off (the
@@ -191,6 +192,48 @@ The first build takes a few minutes because it compiles the dependencies.
 
 The result is one ~1.7 MB exe with no runtime to install; copy it wherever you like.
 
+**Build from Ubuntu on WSL:** the checkout can live in Ubuntu on WSL2. MacDock still runs on Windows 11. WSL only compiles it. Keep the default Rust toolchain as the Linux host. Add the Windows target with `rustup target add`; `stable-x86_64-pc-windows-gnu` as the default toolchain is a Windows `rustc`, and it does not run in Ubuntu.
+
+1. Install the MinGW linker and Rust, then add the Windows target:
+   ```bash
+   sudo apt update
+   sudo apt install -y gcc-mingw-w64-x86-64
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+   . "$HOME/.cargo/env"
+   rustup target add x86_64-pc-windows-gnu
+   ```
+2. Point Cargo at that linker in `~/.cargo/config.toml` (your user config, not this repository):
+   ```toml
+   [target.x86_64-pc-windows-gnu]
+   linker = "x86_64-w64-mingw32-gcc"
+   ```
+3. Build and start the exe. WSL hands it to Windows, which opens it on the desktop:
+   ```bash
+   cargo build --release --locked --target x86_64-pc-windows-gnu
+   ./target/x86_64-pc-windows-gnu/release/macdock.exe
+   ```
+
+The first WSL build takes a few minutes while the dependencies compile.
+
+If Windows will not start an exe that lives on the Linux filesystem, copy it to a normal Windows folder and run that copy. Use the same folder if you turn on **Open MacDock at Login**. A `\\wsl$\` path is a poor login target.
+
+```bash
+dest="$(wslpath "$(cmd.exe /c 'echo %LOCALAPPDATA%' | tr -d '\r')")/Programs/MacDock"
+mkdir -p "$dest"
+cp target/x86_64-pc-windows-gnu/release/macdock.exe "$dest/"
+"$dest/macdock.exe"
+```
+
+Quit from the menu-bar Windows logo, or run `macdock.exe --restore` if the taskbar stays hidden.
+
+`cargo test` uses the same target and runs the test exe on Windows:
+
+```bash
+cargo test --locked --target x86_64-pc-windows-gnu
+```
+
+Many tests are logic-only. The ignored ones need a live Windows desktop.
+
 MacDock hides the Windows taskbar while it runs and restores it when you quit.
 
 - **Quit:** Windows logo in the menu bar → **Quit MacDock**
@@ -209,8 +252,9 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, a folder (a click opens it), or `macdock:apps` for the Apps item |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
+| `DockPosition` | `"bottom"` | Dock edge: `"left"`, `"bottom"` or `"right"`. Left and right stack icons vertically and magnify them inward, and the dock is only on the monitor at that edge of the desktop. The wireless-battery tile is a wide chip on the bottom and one square icon on a side |
 | `Magnify` | `1.75` | Size of the icon under the pointer, relative to rest |
-| `AutoHide` | `false` | Slide the dock away until the pointer touches the bottom edge |
+| `AutoHide` | `false` | Slide the dock away until the pointer touches its screen edge |
 | `Genie` | `true` | Genie minimize and restore |
 | `IconTiles` | `true` | Put every icon on a squircle tile |
 | `Badges` | `true` | Red unread badges |
@@ -219,15 +263,15 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `HideTaskbar` | `true` | Hide the Windows taskbar while MacDock runs |
 | `DesktopWidgets` | `true` | Clock, date, battery and system widgets on the desktop |
 | `DownloadsStack` | `true` | Downloads folder item next to the Trash |
-| `SecondaryDocks` | `true` | Show docks on secondary monitors (also toggleable in Settings) |
+| `SecondaryDocks` | `true` | A bottom dock on every monitor (Settings → "Bottom dock on every monitor"). A left or right dock stays on the outer monitor either way |
 | `DownloadsFolder` | your Downloads | Folder the stack lists, if it is not the Windows Downloads folder |
 | `ShowRecents` | `true` | The last 3 apps you quit, after a divider |
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
-| `FullscreenReveal` | `false` | Resting the pointer on the bottom edge brings the dock up over a full-screen app |
+| `FullscreenReveal` | `false` | Resting the pointer on the dock's screen edge brings it up over a full-screen app |
 | `MenuBarFullscreen` | `false` | The menu bar stays visible, on top, while a full-screen app is in front |
-| `WindowFan` | `true` | Resting on an app with two or more windows shows them above its icon |
+| `WindowFan` | `true` | Resting on an app with two or more windows shows them inward from its icon: above a bottom dock, beside a side dock |
 | `WindowPreview` | `"fan"` | How they are shown: `"fan"` (the hand of cards) or `"picker"` (a row of live previews with titles and close buttons) |
-| `WindowDots` | `false` | A running dot per window, up to three (off = always one) |
+| `WindowDots` | `false` | A running dot per window, up to three, on the screen-edge side of the icon (off = always one) |
 | `ClickCycles` | `false` | Clicking the icon of the app in front goes to its next window (off = it minimizes them all) |
 | `IconOverrides` | `{}` | Item → image or exe used as its icon (set with right-click → Change Icon…) |
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
@@ -281,7 +325,7 @@ are read off the UI thread, and a sleeping NVIDIA GPU is left asleep instead of 
 
 - Built and tested on one machine: a Windows 11 laptop at 2560×1600, 125% scale, with an NVIDIA GPU.
   Other setups may show rough edges; issues are welcome.
-- The menu bar lives on the primary monitor. Docks appear on secondary monitors when **Docks on secondary monitors** is enabled in Settings; other monitors have no taskbar while MacDock runs.
+- The menu bar lives on the primary monitor. A bottom dock appears on the other monitors when **Bottom dock on every monitor** is on. A left dock is only on the leftmost monitor, and a right dock only on the rightmost. Other monitors have no taskbar while MacDock runs.
 - While the `^` tray flyout is open, a WinUI 3 app started at that moment can fail to start, because the
   tray host registers its own `Shell_TrayWnd`. The host only runs while that flyout is open.
 - GPU power needs an NVIDIA GPU; without one the breakdown shows CPU and the rest.

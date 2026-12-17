@@ -16,7 +16,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use crate::display::Display;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA};
+use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA};
+
+use crate::config::DockEdge;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::badges;
@@ -123,6 +125,12 @@ thread_local! {
 
 fn fresh_used(layer: &Option<([u32; 6], Pixmap, i32, i32)>, key: &[u32; 6]) -> bool {
     layer.as_ref().is_some_and(|l| &l.0 == key)
+}
+
+/// Quantize a glass-cache coordinate. `as u32` turns every negative into 0, so a left dock's slide
+/// (the plate moves to negative x) reused one layer and the glass stayed while the icons left.
+fn glass_key_px(v: f32) -> u32 {
+    (v * 16.0).round() as i32 as u32
 }
 
 
@@ -552,8 +560,8 @@ pub struct Dock {
     spring: Option<(String, Instant, bool)>,
     /// Christmas: the snow lying on the plate, brushed off by the pointer
     snow: crate::dock_snow::Pile,
-    /// the device list generation and icon px the batteries tile was last drawn for
-    batt_drawn: (u64, u32),
+    /// the device list generation, icon px, and whether the tile was the side-dock square
+    batt_drawn: (u64, u32, bool),
     /// The Trash and Downloads tiles as the shell worker last resolved them (see shell_tiles), and its generation.
     tiles_seen: u64,
     dl_dir: Option<String>,
@@ -570,17 +578,149 @@ impl Dock {
     fn bottom_gap(&self) -> f64 {
         self.cfg.dock_gap
     }
+
+    /// The batteries tile follows the edge: a wide chip on the bottom, one square on the sides.
+    fn repaint_batteries(&mut self) {
+        let Some(i) = self.items.iter().position(|it| it.batteries) else { return };
+        let (devs, gen) = crate::wireless::devices();
+        if devs.is_empty() {
+            return;
+        }
+        let px = self.icon_px();
+        let square = self.edge().vertical();
+        self.items[i].wide = if square { 1.0 } else { crate::wireless::card_wide(&devs) };
+        self.items[i].icon = if square { crate::wireless::square(px, &devs) } else { crate::wireless::card(px, &devs) }.map(Rc::new);
+        self.items[i].name = crate::wireless::label(&devs);
+        self.batt_drawn = (gen, px, square);
+    }
+
+    /// The dock created for the primary monitor. It keeps the taskbar hidden and records recent apps
+    /// even after a side position moves its window onto another screen.
+    fn main_dock(&self) -> bool {
+        PRIMARY_HWND.get() == self.hwnd.0 as isize
+    }
+
+    fn edge(&self) -> DockEdge {
+        DockEdge::parse(&self.cfg.dock_position)
+    }
+
+    pub fn pour(&self) -> crate::genie::Pour {
+        match self.edge() {
+            DockEdge::Left => crate::genie::Pour::Left,
+            DockEdge::Right => crate::genie::Pour::Right,
+            DockEdge::Bottom => crate::genie::Pour::Down,
+        }
+    }
+
+    /// Screen length the icons are stacked along, in DIPs. A side dock on the primary monitor
+    /// leaves the menu bar's strip clear.
+    fn along_limit(&self) -> f64 {
+        if self.edge().vertical() {
+            let inset = if self.display.primary && self.cfg.menu_bar { 30.0 } else { 0.0 };
+            (self.screen_h - inset).max(1.0)
+        } else {
+            self.screen_w
+        }
+    }
+
+    fn along(&self, mx: f64, my: f64) -> f64 {
+        if self.edge().vertical() { my } else { mx }
+    }
+
+    /// How far the plate has slid off its edge, in window DIPs (x, y).
+    fn slide_offset(&self) -> (f64, f64) {
+        let s = self.slide();
+        match self.edge() {
+            DockEdge::Bottom => (0.0, s),
+            DockEdge::Left => (-s, 0.0),
+            DockEdge::Right => (s, 0.0),
+        }
+    }
+
+    /// The plate in window DIPs: x, y, width, height. `plate_left` / `plate_w` run along the edge.
+    fn plate_box(&self) -> (f64, f64, f64, f64) {
+        let g = self.bottom_gap();
+        let thick = self.plate_h();
+        match self.edge() {
+            DockEdge::Bottom => (self.plate_left, self.win_h - g - thick, self.plate_w, thick),
+            DockEdge::Left => (g, self.plate_left, thick, self.plate_w),
+            DockEdge::Right => (self.win_w - g - thick, self.plate_left, thick, self.plate_w),
+        }
+    }
+
+    /// Icon top-left in window DIPs. `along` is the icon's position along the edge.
+    fn icon_xy(&self, along: f64, size: f64, bounce: f64) -> (f64, f64) {
+        let (px, py, pw, ph) = self.plate_box();
+        let cross = crate::config::icon_cross(self.edge(), match self.edge() {
+            DockEdge::Bottom => py + ph,
+            DockEdge::Left => px,
+            DockEdge::Right => px + pw,
+        }, PAD, size, bounce);
+        match self.edge() {
+            DockEdge::Bottom => (along, cross),
+            DockEdge::Left | DockEdge::Right => (cross, along),
+        }
+    }
+
+    /// Context menu opens inward from this icon.
+    fn menu_anchor(&self, i: usize) -> Anchor {
+        let it = &self.items[i];
+        let (sx, sy, _, h) = self.icon_screen(it.x, it.size);
+        let (ox, oy) = self.slide_offset();
+        let dpi = self.dpi;
+        match self.edge() {
+            DockEdge::Bottom => {
+                let cx = sx + it.size * it.wide / 2.0 + ox;
+                Anchor::Above((cx * dpi).round() as i32, ((sy + oy - 6.0) * dpi).round() as i32)
+            }
+            DockEdge::Left => Anchor::Beside {
+                x: ((sx + it.size + ox + 6.0) * dpi).round() as i32,
+                y: ((sy + h / 2.0 + oy) * dpi).round() as i32,
+                rightward: true,
+            },
+            DockEdge::Right => Anchor::Beside {
+                x: ((sx + ox - 6.0) * dpi).round() as i32,
+                y: ((sy + h / 2.0 + oy) * dpi).round() as i32,
+                rightward: false,
+            },
+        }
+    }
+
+    /// Icon box in screen DIPs (x, y, w, h), unslid.
+    fn icon_screen(&self, along: f64, size: f64) -> (f64, f64, f64, f64) {
+        let (x, y) = self.icon_xy(along, size, 0.0);
+        (self.win_x() + x, self.win_y() + y, size, size)
+    }
     fn gap(&self) -> f64 {
         (self.b() * 0.14).round()
+    }
+
+    /// Space before the first icon and after the last. A side plate's end caps are round, so the inset
+    /// is the corner radius; otherwise an icon near the end draws past the glass.
+    fn along_pad(&self) -> f64 {
+        if self.edge().vertical() { RADIUS } else { PAD_X }
     }
     fn plate_h(&self) -> f64 {
         self.b() + PAD * 2.0
     }
     fn win_x(&self) -> f64 {
-        self.display.rect.left as f64 / self.dpi + (self.screen_w - self.win_w) / 2.0
+        let left = self.display.rect.left as f64 / self.dpi;
+        match self.edge() {
+            DockEdge::Bottom => left + (self.screen_w - self.win_w) / 2.0,
+            DockEdge::Left => left,
+            DockEdge::Right => left + self.screen_w - self.win_w,
+        }
     }
     fn win_y(&self) -> f64 {
-        self.reserved.unwrap_or(self.display.rect).bottom as f64 / self.dpi - self.win_h
+        match self.edge() {
+            DockEdge::Bottom => self.reserved.unwrap_or(self.display.rect).bottom as f64 / self.dpi - self.win_h,
+            DockEdge::Left | DockEdge::Right => {
+                let top = self.display.rect.top as f64 / self.dpi;
+                let inset = if self.display.primary && self.cfg.menu_bar { 30.0 } else { 0.0 };
+                let span = (self.screen_h - inset).max(self.win_h);
+                top + inset + (span - self.win_h) / 2.0
+            }
+        }
     }
     fn icon_px(&self) -> u32 {
         (self.cfg.icon_size * self.cfg.magnify * self.dpi).ceil() as u32
@@ -600,7 +740,7 @@ impl Dock {
             hide: 0.0, peek_until: now, last_near: now,
             pressed: None, press_pt: (0.0, 0.0), dragging: false, drag_out: false, drag_x: 0.0,
             last_app: unsafe { GetForegroundWindow() },
-            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, spring: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
+            seen: None, toasts: Vec::new(), toast_job: None, look_pending: false, fan_hover: None, spring: None, snow: crate::dock_snow::Pile::new(), batt_drawn: (u64::MAX, 0, false), tiles_seen: 0, dl_dir: None, dl_icon: None, trash_icon: None,
         }
     }
 
@@ -648,16 +788,21 @@ impl Dock {
     // -------------------------------------------------------------- AppBar
 
     fn appbar_data(&self) -> APPBARDATA {
+        let edge = match self.edge() {
+            DockEdge::Left => ABE_LEFT,
+            DockEdge::Right => ABE_RIGHT,
+            DockEdge::Bottom => ABE_BOTTOM,
+        };
         APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: self.hwnd,
             uCallbackMessage: CB_APPBAR,
-            uEdge: ABE_BOTTOM,
+            uEdge: edge,
             ..Default::default()
         }
     }
 
-    /// Reserve the strip at the bottom so maximized windows stop above the dock.
+    /// Reserve the strip on the dock's edge so maximized windows stop short of it.
     fn reserve(&mut self) {
         let t = ((self.plate_h() + self.bottom_gap() * 2.0) * self.dpi).round() as i32;
         let mut d = self.appbar_data();
@@ -668,9 +813,18 @@ impl Dock {
                 }
                 self.appbar = true;
             }
-            d.rc = self.display.bottom_strip(t);
+            d.rc = match self.edge() {
+                DockEdge::Left => self.display.left_strip(t),
+                DockEdge::Right => self.display.right_strip(t),
+                DockEdge::Bottom => self.display.bottom_strip(t),
+            };
             crate::taskbar::appbar_message(ABM_QUERYPOS, &mut d);
-            d.rc.top = d.rc.bottom - t;
+            // keep the long span QUERYPOS returned (the menu bar already owns the top) and pin the thickness
+            match self.edge() {
+                DockEdge::Left => d.rc.right = d.rc.left + t,
+                DockEdge::Right => d.rc.left = d.rc.right - t,
+                DockEdge::Bottom => d.rc.top = d.rc.bottom - t,
+            }
             let requested = d.rc;
             if self.reserved != Some(requested) && crate::taskbar::appbar_message(ABM_SETPOS, &mut d) != 0 {
                 self.reserved = Some(d.rc);
@@ -792,6 +946,18 @@ impl Dock {
         if old.show_recents != self.cfg.show_recents || old.downloads_stack != self.cfg.downloads_stack || old.dock_batteries != self.cfg.dock_batteries {
             self.refresh(false);
         }
+        if old.dock_position != self.cfg.dock_position {
+            self.repaint_batteries();
+            self.unreserve();
+            self.fit_b = f64::MAX;
+            self.fit_icons();
+            self.fit_window();
+            if !self.cfg.auto_hide {
+                self.reserve();
+            }
+            self.drawn.clear();
+            self.wake();
+        }
         // the gap moves the window and the AppBar strip, so it is laid out again like a size change
         let look = old.icon_size != self.cfg.icon_size || old.magnify != self.cfg.magnify || old.icon_tiles != self.cfg.icon_tiles || old.dock_gap != self.cfg.dock_gap;
         if relayout && (look || self.look_pending) {
@@ -833,13 +999,17 @@ impl Dock {
         }
     }
 
-    /// The pointer is on the bottom edge of this screen (where the hidden dock waits).
+    /// The pointer is on this dock's screen edge (where the hidden dock waits).
     fn at_bottom_edge(&self) -> bool {
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
-        self.display.at_bottom(p)
+        match self.edge() {
+            DockEdge::Left => self.display.at_left(p),
+            DockEdge::Right => self.display.at_right(p),
+            DockEdge::Bottom => self.display.at_bottom(p),
+        }
     }
 
     /// Show the dock for a moment even when hidden: a genie aiming at it, an app asking for attention.
@@ -861,6 +1031,16 @@ impl Dock {
 
     // -------------------------------------------------------------- display changes
 
+    /// Move this dock onto another monitor. The AppBar reservation follows.
+    pub fn place_on(&mut self, display: Display) {
+        if self.display == display {
+            return;
+        }
+        self.unreserve();
+        self.display = display;
+        self.apply_display();
+    }
+
     pub fn apply_display(&mut self) {
         self.drawn.clear();
         (self.screen_w, self.screen_h, self.dpi) = self.display.dimensions();
@@ -877,16 +1057,22 @@ impl Dock {
         for i in 0..self.items.len() {
             let it = &self.items[i];
             // Trash and Downloads keep their old icons until the shell worker sends ones at the new size
-            let icon = if it.trash || it.stack {
-                it.icon.clone()
+            let (icon, wide) = if it.trash || it.stack {
+                (it.icon.clone(), None)
             } else if it.batteries {
                 let (devs, gen) = crate::wireless::devices();
-                self.batt_drawn = (gen, px);
-                crate::wireless::card(px, &devs).map(Rc::new)
+                let square = self.edge().vertical();
+                self.batt_drawn = (gen, px, square);
+                let wide = if square { 1.0 } else { crate::wireless::card_wide(&devs) };
+                let icon = if square { crate::wireless::square(px, &devs) } else { crate::wireless::card(px, &devs) }.map(Rc::new);
+                (icon, Some(wide))
             } else {
-                it.launch.clone().and_then(|src| self.app_icon(&it.key, &src, it.exe.clone().as_deref()))
+                (it.launch.clone().and_then(|src| self.app_icon(&it.key, &src, it.exe.clone().as_deref())), None)
             };
             self.items[i].icon = icon;
+            if let Some(w) = wide {
+                self.items[i].wide = w;
+            }
             self.items[i].badge_text = None;
         }
         self.label = None;
@@ -1187,7 +1373,7 @@ impl Dock {
         }
         let quit: Vec<serde_json::Value> = self.running_now.drain().map(|(_, r)| r).filter(|r| r["Launch"].is_string()).collect();
         self.running_now = cur;
-        if self.display.primary {
+        if self.main_dock() {
             let pinned_l: Vec<String> = self.cfg.pinned.iter().map(|p| p.to_lowercase()).collect();
             let before = self.cfg.recent.clone();
             for r in quit {
@@ -1263,11 +1449,13 @@ impl Dock {
                     b.batteries = true;
                     b
                 });
-                if b.icon.is_none() || self.batt_drawn != (gen, px) {
-                    b.wide = crate::wireless::card_wide(&devs);
-                    b.icon = crate::wireless::card(px, &devs).map(Rc::new);
+                let square = self.edge().vertical();
+                if b.icon.is_none() || self.batt_drawn != (gen, px, square) {
+                    // a side dock keeps one square slot; the wide chip is only for the bottom edge
+                    b.wide = if square { 1.0 } else { crate::wireless::card_wide(&devs) };
+                    b.icon = if square { crate::wireless::square(px, &devs) } else { crate::wireless::card(px, &devs) }.map(Rc::new);
                     b.name = crate::wireless::label(&devs);
-                    self.batt_drawn = (gen, px);
+                    self.batt_drawn = (gen, px, square);
                     self.wake();
                 }
                 next.push(b);
@@ -1344,7 +1532,7 @@ impl Dock {
         if n == 0.0 {
             return;
         }
-        let b = (self.screen_w - 2.0 * 16.0 - PAD_X * 2.0 - 1.0) / (n * 1.14);
+        let b = (self.along_limit() - 2.0 * 16.0 - self.along_pad() * 2.0 - 1.0) / (n * 1.14);
         let next = if b >= self.cfg.icon_size { f64::MAX } else { b.floor() };
         if next != self.fit_b {
             self.fit_b = next;
@@ -1357,13 +1545,21 @@ impl Dock {
         }
     }
 
-    /// The window only needs to be as wide as a fully magnified dock plus room for the label.
+    /// The window only needs to cover a fully magnified dock plus room for the label.
     fn fit_window(&mut self) {
         let (b, gap) = (self.b(), self.gap());
-        self.win_w = self
-            .screen_w
-            .min(self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + PAD_X * 2.0 + 2.0 * gap + 320.0);
-        self.win_h = self.bottom_gap() + self.plate_h() + b * (self.cfg.magnify - 1.0) + 64.0;
+        let side = self.edge().vertical();
+        let along = self.along_limit().min(
+            self.items.iter().map(|i| i.wide).sum::<f64>() * (b * self.cfg.magnify + gap) + self.along_pad() * 2.0 + 2.0 * gap + if side { 0.0 } else { 320.0 },
+        );
+        let across = self.bottom_gap() + self.plate_h() + b * (self.cfg.magnify - 1.0) + if side { 180.0 } else { 64.0 };
+        if side {
+            self.win_h = along;
+            self.win_w = across;
+        } else {
+            self.win_w = along;
+            self.win_h = across;
+        }
     }
 
     // -------------------------------------------------------------- badges
@@ -1474,7 +1670,7 @@ impl Dock {
         previews_hide();
         let p = self.cursor();
         self.press_pt = p;
-        self.pressed = self.item_at(p.0).map(|i| self.items[i].key.clone());
+        self.pressed = self.item_at(self.along(p.0, p.1)).map(|i| self.items[i].key.clone());
         self.dragging = false;
         self.drag_out = false;
         if self.pressed.is_some() {
@@ -1501,8 +1697,13 @@ impl Dock {
                 return;
             }
         }
-        self.drag_x = mx;
-        self.drag_out = my < self.win_h - self.bottom_gap() - self.plate_h() - 60.0;
+        self.drag_x = self.along(mx, my);
+        let (px, py, pw, _) = self.plate_box();
+        self.drag_out = match self.edge() {
+            DockEdge::Bottom => my < py - 60.0,
+            DockEdge::Left => mx > px + pw + 60.0,
+            DockEdge::Right => mx < px - 60.0,
+        };
         // reorder as the dragged icon passes a neighbour's centre
         for oi in 0..self.items.len() {
             let other = &self.items[oi];
@@ -1536,7 +1737,11 @@ impl Dock {
             return None;
         }
         let (mx, my) = self.cursor();
-        if my < 0.0 || my > self.win_h + 2.0 || self.item_at(mx) != Some(idx) {
+        let outside = match self.edge() {
+            DockEdge::Bottom => my < 0.0 || my > self.win_h + 2.0,
+            DockEdge::Left | DockEdge::Right => mx < 0.0 || mx > self.win_w + 2.0 || my < 0.0 || my > self.win_h + 2.0,
+        };
+        if outside || self.item_at(self.along(mx, my)) != Some(idx) {
             return None;
         }
         // Shift+click on a running app: another window of it, as on the Windows taskbar
@@ -1547,12 +1752,31 @@ impl Dock {
         self.click(idx)
     }
 
-    /// The app under the pointer, on its icon or on the plate below it (where the context menu finds it too).
+    /// The pointer is on this icon, or on the plate beside it (where the context menu finds it too).
+    fn hit_item(&self, i: usize, mx: f64, my: f64) -> bool {
+        if self.items[i].size <= 0.5 {
+            return false;
+        }
+        let (px, py, pw, ph) = self.plate_box();
+        let (ix, iy) = self.icon_xy(self.items[i].x, self.items[i].size, 0.0);
+        let on_icon = match self.edge() {
+            DockEdge::Bottom => my >= iy - 4.0,
+            DockEdge::Left => mx <= ix + self.items[i].size + 4.0,
+            DockEdge::Right => mx >= ix - 4.0,
+        };
+        let on_plate = match self.edge() {
+            DockEdge::Bottom => my >= py - 4.0 && my <= py + ph + 4.0,
+            DockEdge::Left => mx >= px - 4.0 && mx <= px + pw + 4.0,
+            DockEdge::Right => mx >= px - 4.0 && mx <= px + pw + 4.0,
+        };
+        on_icon || on_plate
+    }
+
+    /// The app under the pointer, on its icon or on the plate beside it (where the context menu finds it too).
     fn app_under_pointer(&self) -> Option<usize> {
         let (mx, my) = self.cursor();
-        let on_plate = my >= self.win_h - self.bottom_gap() - self.plate_h() - 4.0;
-        self.item_at(mx)
-            .filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - self.bottom_gap() - PAD - self.items[i].size - 4.0))
+        self.item_at(self.along(mx, my))
+            .filter(|&i| self.hit_item(i, mx, my))
             .filter(|&i| self.items[i].is_app() && !self.items[i].leaving)
     }
 
@@ -1646,11 +1870,12 @@ impl Dock {
     pub fn icon_rect_for(&mut self, hwnd: HWND) -> (f64, f64, f64, f64) {
         self.peek(1.4); // a hidden dock slides up to catch the window
         let b = self.b();
-        let plate_bottom = self.win_h - self.bottom_gap();
-        let (wx, wy) = (self.win_x(), self.win_y());
         match self.items.iter().find(|i| !i.leaving && i.wins.iter().any(|w| w.hwnd == hwnd)) {
-            Some(it) => (wx + it.x, wy + plate_bottom - PAD - it.size, it.size, it.size),
-            None => (wx + self.win_w / 2.0 - b / 2.0, wy + plate_bottom - PAD - b, b, b),
+            Some(it) => self.icon_screen(it.x, it.size),
+            None => {
+                let span = if self.edge().vertical() { self.win_h } else { self.win_w };
+                self.icon_screen(span / 2.0 - b / 2.0, b)
+            }
         }
     }
 
@@ -1685,8 +1910,7 @@ impl Dock {
     fn context_menu(&mut self) -> Option<Act> {
         previews_hide();
         let (mx, my) = self.cursor();
-        let on_plate = my >= self.win_h - self.bottom_gap() - self.plate_h() - 4.0;
-        let idx = self.item_at(mx).filter(|&i| self.items[i].size > 0.5 && (on_plate || my >= self.win_h - self.bottom_gap() - PAD - self.items[i].size - 4.0));
+        let idx = self.item_at(self.along(mx, my)).filter(|&i| self.hit_item(i, mx, my));
         let dpi = self.dpi;
         let mut p = POINT::default();
         unsafe {
@@ -1802,10 +2026,8 @@ impl Dock {
                         add(Entry::item("Quit"), Some(Do::QuitApp));
                     }
                 }
-                // centred above the icon, its bottom a little over the icon's top
-                let slide = self.slide();
-                let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + slide - 6.0;
-                anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * dpi).round() as i32, (top * dpi).round() as i32);
+                // inward from the icon: above a bottom dock, beside a side dock
+                anchor = self.menu_anchor(i);
             }
         }
         let chosen = self.popup(&entries, anchor, dpi);
@@ -1984,8 +2206,8 @@ impl Dock {
     /// Files dropped on an icon: open them with that app, or put them in the Recycle Bin on the Trash.
     fn drop_files(&mut self, files: &[String], x: i32, y: i32) {
         self.wake();
-        let _ = y;
-        let Some(i) = self.item_at(x as f64 / self.dpi - self.win_x()) else { return };
+        let (mx, my) = (x as f64 / self.dpi - self.win_x(), y as f64 / self.dpi - self.win_y());
+        let Some(i) = self.item_at(self.along(mx, my)) else { return };
         let it = &mut self.items[i];
         if it.trash {
             crate::dropfiles::recycle(files);
@@ -2037,9 +2259,7 @@ impl Dock {
         }
         entries.push(Entry::Sep);
         entries.push(Entry::item("Open in Explorer"));
-        let it = &self.items[i];
-        let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + self.slide() - 6.0;
-        let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
+        let anchor = self.menu_anchor(i);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
         self.wake();
@@ -2059,9 +2279,7 @@ impl Dock {
         }
         entries.push(Entry::Sep);
         entries.push(Entry::item("Bluetooth & devices…"));
-        let it = &self.items[i];
-        let top = self.win_y() + self.win_h - self.bottom_gap() - PAD - it.size + self.slide() - 6.0;
-        let anchor = Anchor::Above(((self.win_x() + it.x + it.size * it.wide / 2.0) * self.dpi).round() as i32, (top * self.dpi).round() as i32);
+        let anchor = self.menu_anchor(i);
         let n = entries.len();
         let chosen = self.popup(&entries, anchor, self.dpi);
         self.wake();
@@ -2102,16 +2320,25 @@ impl Dock {
 
         let (b, gap, plate_h, mag) = (self.b(), self.gap(), self.plate_h(), self.cfg.magnify);
         let (mx, my) = self.cursor();
+        let edge = self.edge();
+        let side = edge.vertical();
+        let span = if side { self.win_h } else { self.win_w };
+        let pointer = self.along(mx, my);
         let plate_bottom = self.win_h - self.bottom_gap();
         let plate_top = plate_bottom - plate_h;
         let tallest = self.items.iter().map(|i| i.size).fold(b, f64::max);
-        let mut hovering = self.hide < 0.5
-            && mx >= self.plate_left
-            && mx <= self.plate_left + self.plate_w
-            && my >= plate_bottom - PAD - tallest - 6.0
-            && my <= self.win_h + 2.0;
+        let (px0, _, pw0, _) = self.plate_box();
+        let mut hovering = self.hide < 0.5 && pointer >= self.plate_left && pointer <= self.plate_left + self.plate_w && match edge {
+            DockEdge::Bottom => my >= plate_bottom - PAD - tallest - 6.0 && my <= self.win_h + 2.0,
+            DockEdge::Left => mx >= px0 - 6.0 && mx <= px0 + pw0 + tallest + 6.0,
+            DockEdge::Right => mx >= px0 - tallest - 6.0 && mx <= px0 + pw0 + 6.0,
+        };
         if self.dragging {
-            hovering = my >= plate_top - 70.0;
+            hovering = match edge {
+                DockEdge::Bottom => my >= plate_top - 70.0,
+                DockEdge::Left => mx <= px0 + pw0 + 70.0,
+                DockEdge::Right => mx >= px0 - 70.0,
+            };
         }
 
         let kh = self.cfg.ease(dt, 13.0, self.cfg.hide_speed);
@@ -2130,8 +2357,8 @@ impl Dock {
         }
 
         // magnification targets come from the resting layout so they don't feed back on themselves
-        let rest_w = self.width(|_| 1.0) + PAD_X * 2.0;
-        let mut x = (self.win_w - rest_w) / 2.0 + PAD_X;
+        let rest_w = self.width(|_| 1.0) + self.along_pad() * 2.0;
+        let mut x = (span - rest_w) / 2.0 + self.along_pad();
         let r = b * 2.9;
         let (k, kp) = (self.cfg.ease(dt, 17.0, self.cfg.magnify_speed), self.cfg.ease(dt, 9.0, 1.0));
         let mut settled = !self.dragging && self.pressed.is_none();
@@ -2145,7 +2372,7 @@ impl Dock {
             x += (b * it.wide + gap) * it.presence;
             let mut target = 1.0;
             if hovering && it.wide <= 1.0 {
-                let d = (mx - center).abs();
+                let d = (pointer - center).abs();
                 if d < r {
                     target = 1.0 + (mag - 1.0) * ((std::f64::consts::PI * d / r).cos() + 1.0) / 2.0;
                 }
@@ -2168,14 +2395,14 @@ impl Dock {
         self.items.retain(|i| !(i.leaving && i.presence < 0.02));
 
         let content_w = self.width(|i| i.scale);
-        self.plate_w = content_w + PAD_X * 2.0;
-        self.plate_left = (self.win_w - self.plate_w) / 2.0;
+        self.plate_w = content_w + self.along_pad() * 2.0;
+        self.plate_left = (span - self.plate_w) / 2.0;
 
         // place icons left to right
         let dots_on = self.cfg.window_dots;
         self.hovered = None;
         self.seps.clear();
-        let mut x = self.plate_left + PAD_X;
+        let mut x = self.plate_left + self.along_pad();
         for (idx, it) in self.items.iter_mut().enumerate() {
             if it.sep_before {
                 self.seps.push(x + gap * 0.5);
@@ -2211,7 +2438,7 @@ impl Dock {
             if it.dots != dots {
                 settled = false;
             }
-            if hovering && !self.dragging && mx >= x - gap / 2.0 && mx < x + size * it.wide + gap / 2.0 {
+            if hovering && !self.dragging && pointer >= x - gap / 2.0 && pointer < x + size * it.wide + gap / 2.0 {
                 self.hovered = Some(idx);
             }
             x += (b * it.scale * it.wide + gap) * it.presence;
@@ -2220,16 +2447,35 @@ impl Dock {
         if self.drag_files {
             // where dropped files can go, in screen px (magnified icons rise above the plate)
             use crate::dropfiles::Zone;
-            let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y() + self.slide());
+            let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y());
+            let (ox, oy) = self.slide_offset();
+            let (px, py, pw, ph) = self.plate_box();
+            let edge = self.edge();
+            let outer = match edge {
+                DockEdge::Bottom => py + ph,
+                DockEdge::Left => px,
+                DockEdge::Right => px + pw,
+            };
+            let win_h = self.win_h;
             let zones = self.items.iter()
                 .filter(|it| !it.leaving && !it.stack && !it.folder && (it.trash || it.launch.is_some() || it.exe.is_some() || it.aumid.is_some()))
                 .map(|it| {
                     let g = gap / 2.0;
+                    let cross = crate::config::icon_cross(edge, outer, PAD, it.size, 0.0);
+                    let (ix, iy) = match edge {
+                        DockEdge::Bottom => (it.x, cross),
+                        DockEdge::Left | DockEdge::Right => (cross, it.x),
+                    };
+                    let (l, t, r, btm) = match edge {
+                        DockEdge::Bottom => (it.x - g, iy - 8.0, it.x + it.size + g, win_h),
+                        DockEdge::Left => (px, it.x - g, ix + it.size + 8.0, it.x + it.size + g),
+                        DockEdge::Right => (ix - 8.0, it.x - g, px + pw, it.x + it.size + g),
+                    };
                     (
-                        ((wx + it.x - g) * d).round() as i32,
-                        ((wy + plate_bottom - PAD - it.size - 8.0) * d).round() as i32,
-                        ((wx + it.x + it.size + g) * d).round() as i32,
-                        ((wy + self.win_h) * d).round() as i32,
+                        ((wx + l + ox) * d).round() as i32,
+                        ((wy + t + oy) * d).round() as i32,
+                        ((wx + r + ox) * d).round() as i32,
+                        ((wy + btm + oy) * d).round() as i32,
                         if it.trash { Zone::Trash } else { Zone::Open },
                     )
                 })
@@ -2246,7 +2492,7 @@ impl Dock {
             self.spring = None;
             self.fan_tick(plate_bottom);
         }
-        if self.cfg.festive() && self.cfg.snow {
+        if self.cfg.festive() && self.cfg.snow && !side {
             let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
             let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
             if near && self.hide < 0.5 && !self.dragging && self.pressed.is_none() {
@@ -2260,7 +2506,7 @@ impl Dock {
             }
         }
         // growing back runs on a slow timer, so the dock can sleep in between
-        let grow = self.cfg.festive() && self.cfg.snow && self.snow.growing();
+        let grow = self.cfg.festive() && self.cfg.snow && !side && self.snow.growing();
         if grow != self.snow.timer {
             self.snow.timer = grow;
             unsafe {
@@ -2321,7 +2567,7 @@ impl Dock {
     }
 
     /// Rest on an app with two or more windows and they fan out above its icon (once per visit).
-    fn fan_tick(&mut self, plate_bottom: f64) {
+    fn fan_tick(&mut self, _plate_bottom: f64) {
         let cand = self
             .hovered
             .filter(|_| self.cfg.window_fan && !self.menu_up && !self.dragging && self.pressed.is_none() && self.hide < 0.05)
@@ -2349,13 +2595,14 @@ impl Dock {
         if if picker { crate::picker::open_for(&it.key) } else { crate::fan::open_for(&it.key) } {
             return;
         }
-        let (d, wx, wy) = (self.dpi, self.win_x(), self.win_y() + self.slide());
-        let top = plate_bottom - PAD - it.size;
+        let d = self.dpi;
+        let (sx, sy, w, h) = self.icon_screen(it.x, it.size);
+        let (ox, oy) = self.slide_offset();
         let anchor = windows::Win32::Foundation::RECT {
-            left: ((wx + it.x) * d).round() as i32,
-            top: ((wy + top) * d).round() as i32,
-            right: ((wx + it.x + it.size) * d).round() as i32,
-            bottom: ((wy + plate_bottom - PAD) * d).round() as i32,
+            left: ((sx + ox) * d).round() as i32,
+            top: ((sy + oy) * d).round() as i32,
+            right: ((sx + ox + w) * d).round() as i32,
+            bottom: ((sy + oy + h) * d).round() as i32,
         };
         let mut wins: Vec<(isize, String)> = it.wins.iter().map(|w| (w.hwnd.0 as isize, w.title.clone())).collect();
         if picker {
@@ -2371,6 +2618,11 @@ impl Dock {
             scale: d as f32,
             motion: !self.cfg.reduce_motion,
             dock: self.hwnd.0 as isize,
+            side: match self.edge() {
+                DockEdge::Left => 1,
+                DockEdge::Right => -1,
+                DockEdge::Bottom => 0,
+            },
         };
         if picker {
             crate::fan::hide();
@@ -2461,12 +2713,28 @@ impl Dock {
         // only what is behind the plate changed: keep the icon layer, redraw just the glass under it
         let mut only_backdrop = self.over.is_some() && key.len() == self.drawn.len() && key[..key.len() - 1] == self.drawn[..key.len() - 1];
         self.drawn = key;
+        let edge = self.edge();
+        let vertical = edge.vertical();
+        let (sox, soy) = self.slide_offset();
+        let (plx, ply, plw, plh) = self.plate_box();
+        let icon_at = |along: f64, size: f64, bounce: f64| {
+            let outer = match edge {
+                DockEdge::Bottom => ply + plh,
+                DockEdge::Left => plx,
+                DockEdge::Right => plx + plw,
+            };
+            let cross = crate::config::icon_cross(edge, outer, PAD, size, bounce);
+            match edge {
+                DockEdge::Bottom => (along, cross),
+                DockEdge::Left | DockEdge::Right => (cross, along),
+            }
+        };
         let Some(surface) = self.surface.as_mut() else { return };
         let mut pm = surface.pixmap();
         pm.fill(Color::TRANSPARENT);
 
-        let base = Transform::from_scale(dpi as f32, dpi as f32).pre_translate(0.0, slide as f32);
-        let (pl, pt, pwid, phgt) = (self.plate_left as f32, plate_top as f32, self.plate_w as f32, (plate_bottom - plate_top) as f32);
+        let base = Transform::from_scale(dpi as f32, dpi as f32).pre_translate(sox as f32, soy as f32);
+        let (pl, pt, pwid, phgt) = (plx as f32, ply as f32, plw as f32, plh as f32);
         let plate = gfx::rrect(pl, pt, pwid, phgt, RADIUS as f32);
         // colours are (b, g, r, a): the surface is BGRA
         let white = |a: u8| Color::from_rgba8(255, 255, 255, a);
@@ -2490,11 +2758,15 @@ impl Dock {
                 }
             }
             // what is behind the plate, in screen px: the wallpaper, then every app window there, live
+            let (rl, rt, rr, rb) = match edge {
+                DockEdge::Bottom => (win_x, win_y + ply, win_x + self.win_w, win_y + ply + plh),
+                DockEdge::Left | DockEdge::Right => (win_x + plx, win_y + ply, win_x + plx + plw, win_y + ply + plh),
+            };
             let region = windows::Win32::Foundation::RECT {
-                left: (win_x * dpi).floor() as i32,
-                top: ((win_y + plate_top) * dpi).floor() as i32,
-                right: ((win_x + self.win_w) * dpi).ceil() as i32,
-                bottom: ((win_y + plate_bottom) * dpi).ceil() as i32,
+                left: (rl * dpi).floor() as i32,
+                top: (rt * dpi).floor() as i32,
+                right: (rr * dpi).ceil() as i32,
+                bottom: (rb * dpi).ceil() as i32,
             };
             let glass_id = self.glass.as_ref().map_or(0, |g| g.data().as_ptr() as usize);
             let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id)
@@ -2531,18 +2803,18 @@ impl Dock {
             }
             let d = dpi as f32;
             let gkey = [
-                (pl * d * 16.0) as u32, ((pt + slide as f32) * d * 16.0) as u32, (pwid * d * 16.0) as u32, (phgt * d * 16.0) as u32,
-                ((win_x * dpi * 16.0) as u32) ^ ((win_y * dpi * 16.0) as u32).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
+                glass_key_px((pl + sox as f32) * d), glass_key_px((pt + soy as f32) * d), glass_key_px(pwid * d), glass_key_px(phgt * d),
+                glass_key_px(win_x as f32 * d) ^ glass_key_px(win_y as f32 * d).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
             ];
             if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
                 self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
                     gfx::liquid_glass(
-                        g, pl * d, (pt + slide as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
+                        g, (pl + sox as f32) * d, (pt + soy as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
                         ((win_x * dpi) as f32, (win_y * dpi) as f32), (region.left as f32, region.top as f32),
                     )
                 }).map(|(mut p, x, y)| {
                     // the plate's white tint, baked into the cached layer instead of a gradient fill per frame
-                    gfx::white_wash(&mut p, (pt + slide as f32) * d - y as f32, phgt * d, 0x14, 0x06);
+                    gfx::white_wash(&mut p, (pt + soy as f32) * d - y as f32, phgt * d, 0x14, 0x06);
                     (gkey, p, x, y)
                 });
             }
@@ -2555,7 +2827,7 @@ impl Dock {
                 paint.anti_alias = true;
                 paint.shader = Pattern::new(
                     fr.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0,
-                    Transform::from_scale(fx, fy).post_translate((self.display.rect.left as f64 / dpi - win_x) as f32, (self.display.rect.top as f64 / dpi - win_y - slide) as f32),
+                    Transform::from_scale(fx, fy).post_translate((self.display.rect.left as f64 / dpi - win_x - sox) as f32, (self.display.rect.top as f64 / dpi - win_y - soy) as f32),
                 );
                 pm.fill_path(plate, &paint, FillRule::Winding, base, None);
             }
@@ -2573,10 +2845,15 @@ impl Dock {
         {
             let (w, h) = (pm.width() as i32, pm.height() as i32);
             let px = pm.data_mut();
-            let cy = ((plate_bottom - 3.5 + slide) * dpi).round() as i32;
             let r = (3.0 * dpi).round().max(1.0) as i32;
             for it in self.items.iter_mut().filter(|i| i.size >= 0.5) {
-                let cx = ((it.x + it.size / 2.0) * dpi).round() as i32;
+                let (dcx, dcy) = match edge {
+                    DockEdge::Bottom => (it.x + it.size / 2.0, ply + plh - 3.5),
+                    DockEdge::Left => (plx + 3.5, it.x + it.size / 2.0),
+                    DockEdge::Right => (plx + plw - 3.5, it.x + it.size / 2.0),
+                };
+                let cx = ((dcx + sox) * dpi).round() as i32;
+                let cy = ((dcy + soy) * dpi).round() as i32;
                 let dark = dot_dark_on(px, w, h, cx, cy, r, it.dot_dark).unwrap_or(!self.system_dark);
                 if dark != it.dot_dark {
                     it.dot_dark = dark;
@@ -2592,8 +2869,13 @@ impl Dock {
         if plate.is_some() {
             let mut paint = Paint::default();
             paint.anti_alias = true;
+            let (g0, g1) = match edge {
+                DockEdge::Right => (Point::from_xy(pl + pwid, pt), Point::from_xy(pl, pt)),
+                DockEdge::Left => (Point::from_xy(pl, pt), Point::from_xy(pl + pwid, pt)),
+                DockEdge::Bottom => (Point::from_xy(0.0, pt), Point::from_xy(0.0, pt + phgt)),
+            };
             let grad = |a: u8, b: u8| LinearGradient::new(
-                Point::from_xy(0.0, pt), Point::from_xy(0.0, pt + phgt),
+                g0, g1,
                 vec![GradientStop::new(0.0, white(a)), GradientStop::new(1.0, white(b))],
                 SpreadMode::Pad, Transform::identity(),
             );
@@ -2611,13 +2893,18 @@ impl Dock {
                 paint.shader = g;
                 pm.stroke_path(&rim, &paint, &hair, base, None);
             }
-            if self.cfg.festive() && self.cfg.snow {
+            if self.cfg.festive() && self.cfg.snow && !vertical {
                 // Christmas: snow lying along the top of the dock (the pointer brushes it off)
                 self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: RADIUS as f32 }, !self.system_dark);
             }
         }
         for &sx in &self.seps {
-            if let Some(r) = Rect::from_xywh(sx as f32, pt + 11.0, 1.0, phgt - 22.0) {
+            let r = if vertical {
+                Rect::from_xywh(pl + 11.0, sx as f32, pwid - 22.0, 1.0)
+            } else {
+                Rect::from_xywh(sx as f32, pt + 11.0, 1.0, phgt - 22.0)
+            };
+            if let Some(r) = r {
                 let mut paint = Paint::default();
                 paint.set_color(if self.system_dark { white(0x70) } else { Color::from_rgba8(32, 32, 32, 0x50) });
                 pm.fill_rect(r, &paint, base, None);
@@ -2654,16 +2941,23 @@ impl Dock {
                     0.0
                 }
             };
-            let ix = if is_pressed && self.dragging { self.drag_x - it.size / 2.0 } else { it.x };
-            let iy = plate_bottom - PAD - it.size - bounce;
+            let along = if is_pressed && self.dragging { self.drag_x - it.size / 2.0 } else { it.x };
+            let (ix, iy) = icon_at(along, it.size, bounce);
             let opacity = if is_pressed {
                 if self.dragging { if self.drag_out { 0.45 } else { 0.9 } } else { 0.6 }
             } else {
                 (it.presence * 1.3).min(1.0)
             };
             if let Some(ic) = &it.icon {
-                let s = (it.size / ic.height() as f64) as f32;
-                let tf = base.pre_translate(ix as f32, iy as f32).pre_scale(s, s);
+                let (dw, dh) = (ic.width() as f64, ic.height() as f64);
+                // a wide chip that has not been rebuilt yet still has to sit inside one square slot
+                let (s, dx, dy) = if vertical && dw > dh + 0.5 {
+                    let s = it.size / dw.max(dh);
+                    (s as f32, ((it.size - dw * s) / 2.0) as f32, ((it.size - dh * s) / 2.0) as f32)
+                } else {
+                    ((it.size / dh) as f32, 0.0, 0.0)
+                };
+                let tf = base.pre_translate(ix as f32 + dx, iy as f32 + dy).pre_scale(s, s);
                 let pp = PixmapPaint { opacity: opacity as f32, quality: FilterQuality::Bilinear, ..Default::default() };
                 pm.draw_pixmap(0, 0, ic.as_ref().as_ref(), &pp, tf, None);
             }
@@ -2676,7 +2970,12 @@ impl Dock {
                 for k in 0..count.ceil() as usize {
                     let ak = a * (count - k as f64).clamp(0.0, 1.0);
                     let dx = (k as f64 - (count - 1.0) / 2.0) * DOT_STEP;
-                    let Some(c) = PathBuilder::from_circle((ix + it.size / 2.0 + dx) as f32, (plate_bottom - 3.5) as f32, radius as f32) else { continue };
+                    let (dcx, dcy) = match edge {
+                        DockEdge::Bottom => (ix + it.size / 2.0 + dx, ply + plh - 3.5),
+                        DockEdge::Left => (plx + 3.5, iy + it.size / 2.0 + dx),
+                        DockEdge::Right => (plx + plw - 3.5, iy + it.size / 2.0 + dx),
+                    };
+                    let Some(c) = PathBuilder::from_circle(dcx as f32, dcy as f32, radius as f32) else { continue };
                     let mut paint = Paint::default();
                     paint.anti_alias = true;
                     if festive {
@@ -2730,8 +3029,21 @@ impl Dock {
         if let (Some(i), Some((_, txt))) = (self.hovered, &self.label) {
             let it = &self.items[i];
             let (lw, lh) = (txt.width() as f64 / dpi + 22.0, txt.height() as f64 / dpi + 10.0);
-            let lx = (it.x + it.size * it.wide / 2.0 - lw / 2.0).clamp(4.0, (self.win_w - lw - 4.0).max(4.0));
-            self.label_at = (lx, plate_bottom - PAD - it.size - lh - 10.0, lw, lh);
+            let (ix, iy) = icon_at(it.x, it.size, 0.0);
+            self.label_at = match edge {
+                DockEdge::Bottom => {
+                    let lx = (it.x + it.size * it.wide / 2.0 - lw / 2.0).clamp(4.0, (self.win_w - lw - 4.0).max(4.0));
+                    (lx, iy - lh - 10.0, lw, lh)
+                }
+                DockEdge::Left => {
+                    let ly = (it.x + it.size / 2.0 - lh / 2.0).clamp(4.0, (self.win_h - lh - 4.0).max(4.0));
+                    ((ix + it.size + 10.0).min((self.win_w - lw - 4.0).max(4.0)), ly, lw, lh)
+                }
+                DockEdge::Right => {
+                    let ly = (it.x + it.size / 2.0 - lh / 2.0).clamp(4.0, (self.win_h - lh - 4.0).max(4.0));
+                    ((ix - lw - 10.0).max(4.0), ly, lw, lh)
+                }
+            };
         }
         if self.label_alpha > 0.01 {
             if let Some((_, txt)) = &self.label {
@@ -2745,12 +3057,12 @@ impl Dock {
                     paint.set_color(white((0x40 as f64 * la) as u8));
                     pm.stroke_path(&bg, &paint, &Stroke { width: 0.8, ..Default::default() }, base, None);
                 }
-                let tf = Transform::from_translate(((lx + 11.0) * dpi).round() as f32, ((ly + 5.0 + slide) * dpi).round() as f32);
+                let tf = Transform::from_translate(((lx + 11.0 + sox) * dpi).round() as f32, ((ly + 5.0 + soy) * dpi).round() as f32);
                 pm.draw_pixmap(0, 0, txt.as_ref(), &PixmapPaint { opacity: la as f32, ..Default::default() }, tf, None);
             }
         }
 
-        if self.cfg.festive() && self.cfg.snow {
+        if self.cfg.festive() && self.cfg.snow && !vertical {
             self.snow.draw_flakes(&mut pm, base, self.win_h as f32, !self.system_dark);
         }
         }
@@ -2783,7 +3095,7 @@ impl Dock {
                     self.drawn.clear();
                     self.wake();
                 }
-                if self.display.primary && self.cfg.hide_taskbar {
+                if self.main_dock() && self.cfg.hide_taskbar {
                     taskbar::keep_hidden();
                 }
                 if !self.hidden {
@@ -3023,6 +3335,19 @@ fn dot_dark_on(px: &[u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, was_dark: bo
 }
 
 
+
+#[cfg(test)]
+mod glass_key_tests {
+    use super::glass_key_px;
+
+    #[test]
+    fn a_left_slide_does_not_share_one_glass_key() {
+        // past the left edge these used to all become 0, and the plate stopped
+        assert_eq!((-12.0f32 * 16.0).round() as u32, 0);
+        assert_ne!(glass_key_px(0.0), glass_key_px(-0.5));
+        assert_ne!(glass_key_px(-0.5), glass_key_px(-12.0));
+    }
+}
 
 #[cfg(test)]
 mod close_all_tests {

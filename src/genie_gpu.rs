@@ -276,13 +276,13 @@ impl Gpu {
     /// `alpha` fades the whole mesh (premultiplied), 1.0 while it moves.
     #[cfg(test)]
     pub fn draw(&mut self, img: &Arc<Pixmap>, rows: &[(f64, f64, f64)], origin: (f64, f64), alpha: f32) -> windows::core::Result<()> {
-        self.draw_many(&[(img, rows, Look::flat(1.0, 1.0))], origin, alpha)
+        self.draw_many(&[(img, rows, Look::flat(1.0, 1.0))], origin, alpha, false)
     }
 
     /// Draw several meshes in one frame, the first at the back; each is (snapshot, rows, look) with rows as
     /// (left, right, y) in screen pixels around the window grown by `look.margin`; `origin` is the overlay's
     /// top-left. `alpha` fades them all.
-    pub fn draw_many(&mut self, meshes: &[(&Arc<Pixmap>, &[(f64, f64, f64)], Look)], origin: (f64, f64), alpha: f32) -> windows::core::Result<()> {
+    pub fn draw_many(&mut self, meshes: &[(&Arc<Pixmap>, &[(f64, f64, f64)], Look)], origin: (f64, f64), alpha: f32, vertical: bool) -> windows::core::Result<()> {
         let Some((msaa, rtv)) = self.msaa.clone() else { return Ok(()) };
         // upload first: a new snapshot's mip generation runs on the same context
         let srvs = meshes.iter().map(|(img, _, _)| self.texture(img)).collect::<windows::core::Result<Vec<_>>>()?;
@@ -316,10 +316,19 @@ impl Gpu {
                 let (mu, mv) = (k.margin / k.w.max(1.0), k.margin / k.h.max(1.0));
                 self.ctx.Map(&self.vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m))?;
                 let v = std::slice::from_raw_parts_mut(m.pData as *mut [f32; 4], rows.len() * 2);
-                for (i, &(l, r, y)) in rows.iter().enumerate() {
-                    let (yy, tv) = ((y - origin.1) as f32, -mv + (1.0 + 2.0 * mv) * i as f32 / n as f32);
-                    v[i * 2] = [(l - origin.0) as f32, yy, -mu, tv];
-                    v[i * 2 + 1] = [(r - origin.0) as f32, yy, 1.0 + mu, tv];
+                for (i, &(a, b, c)) in rows.iter().enumerate() {
+                    if vertical {
+                        // (top, bottom, x): the strip stands on the screen's X and the texture's
+                        // horizontal runs along it, so the shader's uv stays (across, down) the window
+                        let tu = -mu + (1.0 + 2.0 * mu) * i as f32 / n as f32;
+                        let x = (c - origin.0) as f32;
+                        v[i * 2] = [x, (a - origin.1) as f32, tu, -mv];
+                        v[i * 2 + 1] = [x, (b - origin.1) as f32, tu, 1.0 + mv];
+                    } else {
+                        let (yy, tv) = ((c - origin.1) as f32, -mv + (1.0 + 2.0 * mv) * i as f32 / n as f32);
+                        v[i * 2] = [(a - origin.0) as f32, yy, -mu, tv];
+                        v[i * 2 + 1] = [(b - origin.0) as f32, yy, 1.0 + mu, tv];
+                    }
                 }
                 self.ctx.Unmap(&self.vbuf, 0);
                 self.ctx.PSSetShaderResources(0, Some(&[Some(srv)]));
