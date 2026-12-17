@@ -109,8 +109,9 @@ struct Card {
 
 #[derive(Clone, Copy)]
 struct Pose {
-    x: f32, // bottom centre, window px
+    x: f32, // window px of the card's centre line, at `cy` of its height (bottom: 1, middle: 0.5)
     y: f32,
+    cy: f32,
     angle: f32,
     scale: f32,
     alpha: f32,
@@ -164,23 +165,28 @@ fn angles(n: usize) -> Vec<f32> {
     (0..n).map(|i| (i as f32 - (n - 1) as f32 / 2.0) * step).collect()
 }
 
+/// How far a side dock's cards lean with the arc: mostly upright, so their titles read across.
+const SIDE_TILT: f32 = 0.3;
+
 /// Where a card at this angle on the arc around the pivot (radius r) sits, lifted (0..1) towards the
-/// outside and turned a little upright.
+/// outside and turned a little upright. Above a bottom dock the cards stand on the arc like a hand of cards.
+/// Beside a left or right dock the arc bows out sideways and the cards stay upright, leaning a little with it:
+/// turned a quarter round with the arc, every title read from bottom to top.
 fn pose_on_arc(pivot: (f32, f32), r: f32, angle: f32, lift: f32, lift_px: f32, side: i8) -> Pose {
     let a = angle.to_radians();
     let d = r + lift * lift_px;
-    let (ox, oy) = (d * a.sin(), -d * a.cos());
-    let spin = angle * (1.0 - 0.3 * lift);
-    let (x, y, spin) = match side {
-        1 => (pivot.0 - oy, pivot.1 + ox, spin + 90.0),
-        -1 => (pivot.0 + oy, pivot.1 - ox, spin - 90.0),
-        _ => (pivot.0 + ox, pivot.1 + oy, spin),
-    };
-    Pose { x, y, angle: spin, scale: 1.0 + 0.07 * lift, alpha: 1.0 }
+    let scale = 1.0 + 0.07 * lift;
+    if side == 0 {
+        let spin = angle * (1.0 - 0.3 * lift);
+        return Pose { x: pivot.0 + d * a.sin(), y: pivot.1 - d * a.cos(), cy: 1.0, angle: spin, scale, alpha: 1.0 };
+    }
+    let dir = side as f32; // 1: out to the right, -1: out to the left
+    let spin = dir * angle * SIDE_TILT * (1.0 - 0.3 * lift);
+    Pose { x: pivot.0 + dir * d * a.cos(), y: pivot.1 + d * a.sin(), cy: 0.5, angle: spin, scale, alpha: 1.0 }
 }
 
 fn transform(p: &Pose, w: f32, h: f32) -> Transform {
-    Transform::from_translate(p.x, p.y).pre_rotate(p.angle).pre_scale(p.scale, p.scale).pre_translate(-w / 2.0, -h)
+    Transform::from_translate(p.x, p.y).pre_rotate(p.angle).pre_scale(p.scale, p.scale).pre_translate(-w / 2.0, -h * p.cy)
 }
 
 fn corners(p: &Pose, w: f32, h: f32) -> [Point; 4] {
@@ -333,6 +339,7 @@ impl Fan {
         Pose {
             x: lerp(ax, rest.x, t),
             y: lerp(ay, rest.y, t),
+            cy: rest.cy,
             angle: rest.angle * t,
             scale: lerp(0.22, rest.scale, t),
             alpha: (t * 1.8).min(1.0),
@@ -461,6 +468,12 @@ impl Fan {
         let shift = if l < monitor.left as f32 { monitor.left as f32 - l } else if rt > monitor.right as f32 { monitor.right as f32 - rt } else { 0.0 };
         (l, rt) = (l + shift, rt + shift);
         pivot.0 += shift;
+        if side != 0 {
+            // beside the dock the hand reaches up and down from the icon: keep it on the monitor that way too
+            let v = if t < monitor.top as f32 { monitor.top as f32 - t } else if b > monitor.bottom as f32 { (monitor.bottom as f32 - b).max(monitor.top as f32 - t) } else { 0.0 };
+            (t, b) = (t + v, b + v);
+            pivot.1 += v;
+        }
         t = t.max(monitor.top as f32);
         self.low = anchor.top as f32 - GAP * s;
         self.pos = (l.floor() as i32, t.floor() as i32);
@@ -797,6 +810,43 @@ mod tests {
         }
         assert!(seen.iter().all(|&s| s == seen[0]), "hover changed: {seen:?}");
         assert_eq!(seen[0], Some(1));
+    }
+
+    /// Beside a left or right dock the hand stands upright next to the icon, bows away from the dock, stays on
+    /// the monitor near its bottom, and every card is found under the pointer and lifts towards the screen.
+    #[test]
+    fn a_side_dock_fan_stands_upright_beside_the_icon() {
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        for (side, anchor) in [(1i8, RECT { left: 4, top: 500, right: 100, bottom: 596 }), (-1, RECT { left: 1820, top: 980, right: 1916, bottom: 1076 })] {
+            let cards: Vec<Card> = angles(4).into_iter().map(|angle| {
+                Card { hwnd: 0, img: Pixmap::new(232, 140).unwrap(), shadow: None, angle, lift: 0.0 }
+            }).collect();
+            let mut f = Fan {
+                hwnd: HWND::default(), cards, s: 1.0, pos: (0, 0), size: (1, 1), pivot: (0.0, 0.0),
+                anchor, low: 0.0, open: 1.0, closing: false, motion: true,
+                hovered: None, top: None, off_since: None, last: Instant::now(), dock: 0, side, surface: None, drawn: false,
+            };
+            f.layout(mon);
+            f.open = 1.0;
+            assert!(f.pos.1 >= mon.top && f.pos.1 + f.size.1 as i32 <= mon.bottom, "side {side}: off the monitor {:?} {:?}", f.pos, f.size);
+            for i in 0..4 {
+                let r = f.rest_pose(i);
+                assert!(r.angle.abs() < 12.0, "side {side}: card {i} leans {}", r.angle);
+                let (w, h) = f.card_size(i);
+                for c in corners(&r, w, h) {
+                    let x = c.x + f.pos.0 as f32;
+                    assert!(if side > 0 { x > anchor.right as f32 } else { x < anchor.left as f32 }, "side {side}: card {i} over the icon at {x}");
+                }
+                // the middle of the part of the card no later card covers
+                let mut pt = Point::from_xy(w / 2.0, if i + 1 < 4 { h * 0.15 } else { h / 2.0 });
+                transform(&r, w, h).map_point(&mut pt);
+                assert_eq!(f.hover_at(pt.x, pt.y), Some(i), "side {side}: card {i}");
+                f.cards[i].lift = 1.0;
+                let up = f.pose(i);
+                f.cards[i].lift = 0.0;
+                assert!((up.x - r.x) * side as f32 > 20.0, "side {side}: card {i} lifts {} -> {}", r.x, up.x);
+            }
+        }
     }
 
     #[test]
