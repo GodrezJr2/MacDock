@@ -2136,6 +2136,7 @@ impl Dock {
         let (k, kp) = (self.cfg.ease(dt, 17.0, self.cfg.magnify_speed), self.cfg.ease(dt, 9.0, 1.0));
         let mut settled = !self.dragging && self.pressed.is_none();
         let fg = unsafe { GetForegroundWindow() };
+        let fg_root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
         for it in &mut self.items {
             if it.sep_before {
                 x += gap + 1.0;
@@ -2155,7 +2156,8 @@ impl Dock {
                 // stop once the user goes to the app (or its windows are gone), or after a few bounces like macOS
                 // does for a request, unless set to keep going until the app is opened (#32)
                 let timed_out = !self.cfg.attention_repeat && it.attention_started.elapsed().as_secs_f64() > ATTENTION_CYCLE * 5.0;
-                if it.wins.is_empty() || it.wins.iter().any(|w| w.hwnd == fg) || timed_out {
+                // a dialog of the app in front counts as the app (it is left out of `wins`)
+                if it.wins.is_empty() || it.wins.iter().any(|w| w.hwnd == fg || w.hwnd == fg_root) || timed_out {
                     it.attention = false;
                 }
             }
@@ -2235,6 +2237,9 @@ impl Dock {
             crate::dropfiles::set_zones(self.hwnd, zones);
         }
 
+        if self.cfg.attention_repeat && self.items.iter().any(|i| i.attention) {
+            self.peek(ATTENTION_CYCLE); // an auto-hidden dock stays up while an app waits, not bouncing out of sight
+        }
         if self.drag_files {
             self.spring_tick(); // no fan while files are held: they could not be dropped on it
         } else {
