@@ -1070,12 +1070,12 @@ impl MenuBar {
                 let _ = SetSuspendState(false, false, false);
             },
             Do::Restart => {
-                if confirm(self.hwnd, crate::i18n::t("Restart now?")) {
+                if crate::alert::confirm(self.hwnd, crate::alert::Kind::Restart, self.dpi) {
                     shell::run_hidden("shutdown.exe", "/r /t 0");
                 }
             }
             Do::ShutDown => {
-                if confirm(self.hwnd, crate::i18n::t("Shut down now?")) {
+                if crate::alert::confirm(self.hwnd, crate::alert::Kind::ShutDown, self.dpi) {
                     shell::run_hidden("shutdown.exe", "/s /t 0");
                 }
             }

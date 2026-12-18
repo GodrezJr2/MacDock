@@ -6,6 +6,9 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Changed
+- Shut Down and Restart ask on a centered sheet: the power icon, the question, a 60-second countdown, Cancel, and the action button. If the countdown reaches zero, the computer shuts down or restarts.
+
 ## [0.8.5] - 2026-12-19
 
 ### Fixed
