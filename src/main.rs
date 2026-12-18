@@ -15,6 +15,7 @@ mod dock_snow;
 mod dropfiles;
 mod fan;
 mod ai_usage;
+mod alert;
 mod apps;
 mod spotlight;
 mod claude_oauth;
