@@ -3233,15 +3233,21 @@ struct ShellTiles {
     trash_icon: Option<Pixmap>,
 }
 
+type TileKey = (Option<String>, u32); // (configured Downloads folder, icon px)
+
 struct TileState {
-    /// (configured Downloads folder, icon px) of the last request
-    key: Option<(Option<String>, u32)>,
+    key: TileKey,
     busy: bool,
     done: Option<Instant>,
     last: Option<ShellTiles>,
 }
 
-static TILES: Mutex<TileState> = Mutex::new(TileState { key: None, busy: false, done: None, last: None });
+/// One answer per (folder, icon px). Docks on monitors with another scale ask for other sizes: with a single slot
+/// they took turns replacing each other's answer, so every 700 ms refresh started a new lookup and woke every dock
+/// for a full repaint with "new" icons (about 4 lookups and repaints a second with three docks, 19 Dec 2026).
+static TILES: Mutex<Vec<TileState>> = Mutex::new(Vec::new());
+/// Generations are unique across sizes, so a dock that changes size never mistakes another answer for its own.
+static TILES_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The Trash and Downloads tiles, resolved on a worker thread. The Downloads folder can be on a drive that is gone or
 /// on a network share, where even the existence check stalls for seconds, and the dock's refresh runs on the UI
@@ -3251,41 +3257,58 @@ static TILES: Mutex<TileState> = Mutex::new(TileState { key: None, busy: false, 
 /// refresh) waits up to 300 ms so the tiles are there from the start.
 fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64, wait: bool) -> Option<ShellTiles> {
     let lock = || TILES.lock().unwrap_or_else(|e| e.into_inner());
+    let key: TileKey = (configured.clone(), px);
     {
-        let mut t = lock();
-        let key = (configured.clone(), px);
-        let stale = t.key.as_ref() != Some(&key) || t.done.is_none_or(|d| d.elapsed() >= max_age);
+        let mut all = lock();
+        let i = match all.iter().position(|t| t.key == key) {
+            Some(i) => i,
+            None => {
+                all.push(TileState { key: key.clone(), busy: false, done: None, last: None });
+                all.len() - 1
+            }
+        };
+        let t = &mut all[i];
+        let stale = t.done.is_none_or(|d| d.elapsed() >= max_age);
         if stale && !t.busy {
             t.busy = true;
-            t.key = Some(key);
             // each part is published as soon as it is known, so a stalled Downloads drive cannot hold up the Trash
-            fn publish(f: impl FnOnce(&mut ShellTiles)) {
-                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
-                let mut l = t.last.take().unwrap_or_default();
-                l.gen += 1;
-                f(&mut l);
-                t.last = Some(l);
+            fn with(key: &TileKey, f: impl FnOnce(&mut TileState)) {
+                let mut all = TILES.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(t) = all.iter_mut().find(|t| &t.key == key) {
+                    f(t);
+                }
             }
+            fn publish(key: &TileKey, f: impl FnOnce(&mut ShellTiles)) {
+                with(key, |t| {
+                    let mut l = t.last.take().unwrap_or_default();
+                    l.gen = TILES_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    f(&mut l);
+                    t.last = Some(l);
+                });
+            }
+            let key = key.clone();
             std::thread::spawn(move || {
                 let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
                 let trash_icon = shell::icon(TRASH, px);
-                publish(|l| l.trash_icon = trash_icon);
+                publish(&key, |l| l.trash_icon = trash_icon);
                 let downloads = configured.filter(|d| std::path::Path::new(d).is_dir()).or_else(downloads_dir);
                 let downloads_icon = downloads.as_deref().and_then(|d| shell::icon(d, px));
-                publish(|l| {
+                publish(&key, |l| {
                     l.downloads = downloads;
                     l.downloads_icon = downloads_icon;
                 });
-                let mut t = TILES.lock().unwrap_or_else(|e| e.into_inner());
-                t.busy = false;
-                t.done = Some(Instant::now());
+                with(&key, |t| {
+                    t.busy = false;
+                    t.done = Some(Instant::now());
+                });
             });
         }
     }
     let end = Instant::now() + Duration::from_millis(if wait { 300 } else { 0 });
     loop {
         {
-            let t = lock();
+            let all = lock();
+            let t = all.iter().find(|t| t.key == key)?;
             if !t.busy || Instant::now() >= end {
                 let l = t.last.as_ref().filter(|l| l.gen != seen)?;
                 return Some(ShellTiles { gen: l.gen, downloads: l.downloads.clone(), downloads_icon: l.downloads_icon.clone(), trash_icon: l.trash_icon.clone() });
@@ -3297,7 +3320,9 @@ fn shell_tiles(configured: Option<String>, px: u32, max_age: Duration, seen: u64
 
 /// Makes the next refresh look the tiles up again (after emptying the Recycle Bin).
 fn shell_tiles_stale() {
-    TILES.lock().unwrap_or_else(|e| e.into_inner()).done = None;
+    for t in TILES.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        t.done = None;
+    }
 }
 
 /// The user's Downloads folder (FOLDERID_Downloads, so a moved folder is found too).
