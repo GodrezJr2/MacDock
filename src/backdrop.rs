@@ -450,6 +450,26 @@ impl Captures {
     }
 }
 
+/// Whether two sets of strips look the same within screen columns `watch` (left, right).
+fn same_within(a: &[Strip], b: &[Strip], watch: (i32, i32)) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((ra, pa), (rb, pb))| {
+            if ra != rb {
+                return false;
+            }
+            if Arc::ptr_eq(pa, pb) {
+                return true;
+            }
+            let (x0, x1) = (watch.0.max(ra.left), watch.1.min(ra.right));
+            if x0 >= x1 {
+                return true; // wholly outside what the dock shows
+            }
+            let row = pa.width() as usize * 4;
+            let (s, e) = ((x0 - ra.left) as usize * 4, (x1 - ra.left) as usize * 4);
+            pa.data().chunks_exact(row).zip(pb.data().chunks_exact(row)).all(|(la, lb)| la[s..e] == lb[s..e])
+        })
+}
+
 /// The dock's side. Nothing here waits on the worker: jobs go out on a channel, strips come back through
 /// `Shared::out` (WM_BACKDROP 2 says when).
 pub struct Backdrop {
@@ -460,6 +480,8 @@ pub struct Backdrop {
     restarts: u32,
     strips: Vec<Strip>,
     region: RECT,
+    /// the screen columns the dock shows (left, right): strips that change only outside them do not count as a change
+    watch: (i32, i32),
 }
 
 impl Backdrop {
@@ -480,7 +502,7 @@ impl Backdrop {
                     SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
                 }
             }
-            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default() })
+            Some(Backdrop { notify, pending, shared, jobs, restarts: 0, strips: Vec::new(), region: RECT::default(), watch: (i32::MIN, i32::MAX) })
         }
     }
 
@@ -508,16 +530,23 @@ impl Backdrop {
         self.take()
     }
 
-    /// Take the strips the worker finished. True when there were any, or the glass fell back to the wallpaper.
+    /// Take the strips the worker finished. True when they look different within the watched columns, or the glass
+    /// fell back to the wallpaper. Strips that changed only elsewhere are kept for later without a repaint: a
+    /// terminal printing beside the plate wakes nothing.
     pub fn take(&mut self) -> bool {
         let mut changed = self.check_stuck();
         if let Ok(mut o) = self.shared.out.try_lock() {
             if let Some(v) = o.take() {
+                changed |= !same_within(&self.strips, &v, self.watch);
                 self.strips = v;
-                changed = true;
             }
         }
         changed
+    }
+
+    /// The dock composes only screen columns `left`..`right` (until it asks again).
+    pub fn watch(&mut self, left: i32, right: i32) {
+        self.watch = (left, right);
     }
 
     fn send(&mut self, job: Job) {

@@ -511,7 +511,12 @@ pub struct Dock {
     wall_strip: Option<(windows::Win32::Foundation::RECT, usize, Pixmap)>, // the wallpaper under the plate, scaled once
     over: Option<Pixmap>, // icons, rim, labels: everything drawn over the glass
     glass_layer: Option<([u32; 6], Pixmap, i32, i32)>, // the finished glass, kept while the plate and what is behind stay put
-    behind: Option<(windows::Win32::Foundation::RECT, u64, usize, Pixmap)>, // the composed backdrop, kept while nothing behind changes
+    /// the composed backdrop (region, backdrop_gen, glass id, pixels, x span in region px), kept while nothing
+    /// behind changes and the plate stays inside its span
+    behind: Option<(windows::Win32::Foundation::RECT, u64, usize, Pixmap, (i32, i32))>,
+    /// the surface under the plate (its box in device px) with only the drop shadow drawn, for frames where only
+    /// the backdrop changed: those redraw and push just that box
+    plate_base: Option<(Vec<u64>, (i32, i32, i32, i32), Pixmap)>,
     label: Option<(String, Pixmap)>,
     label_alpha: f64,
     menu_up: bool, // a dock menu is open: no hover label over it
@@ -732,7 +737,7 @@ impl Dock {
         let now = Instant::now();
         Dock {
             hwnd, cfg, display, config_dirty: false, shell: Shell::default(), dpi, screen_w, screen_h, fit_b: f64::MAX,
-            win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop: crate::backdrop::Backdrop::new(hwnd, display.primary), backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, behind: None, glass_layer: None, over: None, wall_strip: None,
+            win_w: 1.0, win_h: 1.0, items: Vec::new(), icons: HashMap::new(), surface: None, drawn: Vec::new(), frost: None, glass: None, system_dark: crate::sysctl::system_dark(), wall_settle: 0, wall_sig: (0, 0), backdrop: crate::backdrop::Backdrop::new(hwnd, display.primary), backdrop_gen: 0, bd_due: (false, false), bd_last: 0.0, bd_timer: false, behind: None, plate_base: None, glass_layer: None, over: None, wall_strip: None,
             label: None, label_alpha: 0.0, menu_up: false, drag_files: false, label_at: (0.0, 0.0, 0.0, 0.0), hovered: None, plate_left: 0.0,
             plate_w: 0.0, seps: Vec::new(), running_now: HashMap::new(), clock: now, last_t: 0.0, awake: false, hidden: false,
             fullscreen: false, fs_edge_since: None,
@@ -2732,7 +2737,6 @@ impl Dock {
         };
         let Some(surface) = self.surface.as_mut() else { return };
         let mut pm = surface.pixmap();
-        pm.fill(Color::TRANSPARENT);
 
         let base = Transform::from_scale(dpi as f32, dpi as f32).pre_translate(sox as f32, soy as f32);
         let (pl, pt, pwid, phgt) = (plx as f32, ply as f32, plw as f32, plh as f32);
@@ -2740,10 +2744,32 @@ impl Dock {
         // colours are (b, g, r, a): the surface is BGRA
         let white = |a: u8| Color::from_rgba8(255, 255, 255, a);
 
+        // Only the backdrop changed: everything outside the plate's box is still on the surface from the last frame,
+        // so put back the box as it was before the glass went on and redraw just that (a busy window behind the
+        // dock does this up to BACKDROP_FPS times a second).
+        let d = dpi as f32;
+        let pbox = {
+            let (w, h) = (pw as i32, ph as i32);
+            let x0 = (((pl + sox as f32) * d).floor() as i32 - 2).clamp(0, w);
+            let y0 = (((pt + soy as f32) * d).floor() as i32 - 2).clamp(0, h);
+            let x1 = (((pl + pwid + sox as f32) * d).ceil() as i32 + 2).clamp(x0, w);
+            let y1 = (((pt + phgt + soy as f32) * d).ceil() as i32 + 2).clamp(y0, h);
+            (x0, y0, x1 - x0, y1 - y0)
+        };
+        let base_key: Vec<u64> = [pw as f64, ph as f64, pl as f64, pt as f64, pwid as f64, phgt as f64, sox, soy, dpi].iter().map(|v| v.to_bits()).collect();
+        let partial = only_backdrop && plate.is_some() && self.plate_base.as_ref().is_some_and(|b| b.0 == base_key && b.1 == pbox);
+        if partial {
+            if let Some((_, (x0, y0, w, h), saved)) = &self.plate_base {
+                gfx::put_rect(&mut pm, saved, *x0, *y0, *w, *h);
+            }
+        } else {
+            pm.fill(Color::TRANSPARENT);
+        }
+
         if let Some(plate) = &plate {
             // soft drop shadow: stacked, growing, faint pills (cheap stand-in for a blur, redrawn every frame).
             // Only the ring outside the plate is filled: the glass covers the rest.
-            for i in 1..=6 {
+            for i in (1..=6).filter(|_| !partial) {
                 let g = i as f32 * 1.0;
                 let ring = gfx::rrect(pl - g, pt - g + 1.5, pwid + g * 2.0, phgt + g * 2.0, RADIUS as f32 + g).map(|outer| {
                     let mut pb = PathBuilder::new();
@@ -2758,6 +2784,10 @@ impl Dock {
                     pm.fill_path(&p, &paint, FillRule::EvenOdd, base, None);
                 }
             }
+            if !partial {
+                let (x0, y0, w, h) = pbox;
+                self.plate_base = gfx::take_rect(pm.data_mut(), pw, ph, x0, y0, w, h).map(|p| (base_key, pbox, p));
+            }
             // what is behind the plate, in screen px: the wallpaper, then every app window there, live
             let (rl, rt, rr, rb) = match edge {
                 DockEdge::Bottom => (win_x, win_y + ply, win_x + self.win_w, win_y + ply + plh),
@@ -2770,14 +2800,22 @@ impl Dock {
                 bottom: (rb * dpi).ceil() as i32,
             };
             let glass_id = self.glass.as_ref().map_or(0, |g| g.data().as_ptr() as usize);
-            let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id)
+            // Only the columns under the plate are composed and softened (the lens never looks outside it), with
+            // room to spare so the magnified plate mostly stays inside them; a bottom dock's region is screen-wide.
+            let rw = region.right - region.left;
+            let need = (
+                (((pl + sox as f32) * d + (win_x * dpi) as f32).floor() as i32 - region.left - 3).clamp(0, rw),
+                (((pl + pwid + sox as f32) * d + (win_x * dpi) as f32).ceil() as i32 - region.left + 3).clamp(0, rw),
+            );
+            let cached = self.behind.as_ref().is_some_and(|c| c.0 == region && c.1 == self.backdrop_gen && c.2 == glass_id && c.4 .0 <= need.0 && c.4 .1 >= need.1)
                 && self.backdrop.as_ref().filter(|_| self.cfg.live_glass).is_none_or(|b| b.region() == region);
             if !cached {
                 self.behind = None;
             }
+            let span = ((need.0 - 96).max(0), (need.1 + 96).min(rw));
             let fresh = if cached { None } else { self.glass.as_ref().and_then(|g| {
                 if self.wall_strip.as_ref().is_none_or(|w| w.0 != region || w.1 != glass_id) {
-                    let mut strip = Pixmap::new((region.right - region.left).max(1) as u32, (region.bottom - region.top).max(1) as u32)?;
+                    let mut strip = Pixmap::new(rw.max(1) as u32, (region.bottom - region.top).max(1) as u32)?;
                     let (sx, sy) = ((self.screen_w * dpi) as f32 / g.width() as f32, (self.screen_h * dpi) as f32 / g.height() as f32);
                     strip.draw_pixmap(
                         0, 0, g.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() },
@@ -2785,7 +2823,9 @@ impl Dock {
                     );
                     self.wall_strip = Some((region, glass_id, strip));
                 }
-                let mut comp = self.wall_strip.as_ref()?.2.clone();
+                let strip = &self.wall_strip.as_ref()?.2;
+                let mut comp = gfx::take_rect(strip.data(), strip.width(), strip.height(), span.0, 0, (span.1 - span.0).max(1), strip.height() as i32)?;
+                let at = windows::Win32::Foundation::RECT { left: region.left + span.0, right: region.left + span.1, ..region };
                 if let Some(b) = self.backdrop.as_mut().filter(|_| self.cfg.live_glass) {
                     if self.hidden {
                         b.clear();
@@ -2793,25 +2833,25 @@ impl Dock {
                         if region != b.region() {
                             b.update(region);
                         }
-                        b.draw(region, &mut comp);
+                        b.watch(at.left, at.right);
+                        b.draw(at, &mut comp);
                     }
                 }
                 gfx::soften(&mut comp);
                 Some(comp)
             }) };
             if let Some(c) = fresh {
-                self.behind = Some((region, self.backdrop_gen, glass_id, c));
+                self.behind = Some((region, self.backdrop_gen, glass_id, c, span));
             }
-            let d = dpi as f32;
             let gkey = [
                 glass_key_px((pl + sox as f32) * d), glass_key_px((pt + soy as f32) * d), glass_key_px(pwid * d), glass_key_px(phgt * d),
                 glass_key_px(win_x as f32 * d) ^ glass_key_px(win_y as f32 * d).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
             ];
             if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
-                self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
+                self.glass_layer = self.behind.as_ref().and_then(|c| {
                     gfx::liquid_glass(
-                        g, (pl + sox as f32) * d, (pt + soy as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
-                        ((win_x * dpi) as f32, (win_y * dpi) as f32), (region.left as f32, region.top as f32),
+                        &c.3, (pl + sox as f32) * d, (pt + soy as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
+                        ((win_x * dpi) as f32, (win_y * dpi) as f32), ((region.left + c.4 .0) as f32, region.top as f32),
                     )
                 }).map(|(mut p, x, y)| {
                     // the plate's white tint, baked into the cached layer instead of a gradient fill per frame
@@ -3068,10 +3108,24 @@ impl Dock {
         }
         }
         if let Some(o) = &over {
-            gfx::over_sparse(pm.data_mut(), o.data());
+            if partial {
+                let (x0, y0, w, h) = pbox;
+                let row = pw as usize * 4;
+                let (a, b) = (x0 as usize * 4, (x0 + w) as usize * 4);
+                for y in y0 as usize..(y0 + h) as usize {
+                    gfx::over_sparse(&mut pm.data_mut()[y * row..][a..b], &o.data()[y * row..][a..b]);
+                }
+            } else {
+                gfx::over_sparse(pm.data_mut(), o.data());
+            }
         }
         self.over = over;
-        surface.present(self.hwnd, (win_x * dpi).round() as i32, (win_y * dpi).round() as i32);
+        let at = ((win_x * dpi).round() as i32, (win_y * dpi).round() as i32);
+        if partial {
+            surface.present_dirty(self.hwnd, at.0, at.1, pbox);
+        } else {
+            surface.present(self.hwnd, at.0, at.1);
+        }
     }
 
     // -------------------------------------------------------------- events

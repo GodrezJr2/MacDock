@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, HICON, DI_NORMAL, EnumWindows, GetClassNameW, GetWindowRect, IsWindowVisible, SystemParametersInfoW, UpdateLayeredWindow, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
+    DrawIconEx, HICON, DI_NORMAL, EnumWindows, GetClassNameW, GetWindowRect, IsWindowVisible, SystemParametersInfoW, UpdateLayeredWindow, UpdateLayeredWindowIndirect, UPDATELAYEREDWINDOWINFO, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
 };
 
 use crate::shell::wide;
@@ -83,6 +83,33 @@ impl Surface {
             let size = SIZE { cx: w.max(1), cy: h.max(1) };
             let sp = POINT { x: src.0, y: src.1 };
             let _ = UpdateLayeredWindow(hwnd, HDC::default(), Some(&pos), Some(&size), self.dc, Some(&sp), COLORREF(0), Some(&blend), ULW_ALPHA);
+        }
+    }
+
+    /// [`present`](Self::present) when only the box (`x`, `y`, `w`, `h`, surface px) changed: the compositor takes
+    /// just those pixels.
+    pub fn present_dirty(&self, hwnd: HWND, x: i32, y: i32, (bx, by, bw, bh): (i32, i32, i32, i32)) {
+        unsafe {
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+            let pos = POINT { x, y };
+            let size = SIZE { cx: self.w as i32, cy: self.h as i32 };
+            let src = POINT::default();
+            let dirty = RECT { left: bx, top: by, right: bx + bw, bottom: by + bh };
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: HDC::default(),
+                pptDst: &pos,
+                psize: &size,
+                hdcSrc: self.dc,
+                pptSrc: &src,
+                crKey: COLORREF(0),
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &dirty,
+            };
+            if !UpdateLayeredWindowIndirect(hwnd, &info).as_bool() {
+                self.present(hwnd, x, y);
+            }
         }
     }
 
@@ -672,6 +699,33 @@ pub fn shade_wash(pm: &mut Pixmap, top: f32, h: f32, shade: (u8, u8, u8, u8), a0
                 *c = (s + (v * (255 - s) + 127) / 255).min(cov) as u8;
             }
         }
+    }
+}
+
+/// A copy of the box (`x`, `y`, `w`, `h`) of `src`, which must lie inside it.
+pub fn take_rect(src: &[u8], sw: u32, sh: u32, x: i32, y: i32, w: i32, h: i32) -> Option<Pixmap> {
+    if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > sw as i32 || y + h > sh as i32 || src.len() < (sw * sh * 4) as usize {
+        return None;
+    }
+    let mut out = Pixmap::new(w as u32, h as u32)?;
+    let (row, n) = (sw as usize * 4, w as usize * 4);
+    for (j, line) in out.data_mut().chunks_exact_mut(n).enumerate() {
+        let s = (y as usize + j) * row + x as usize * 4;
+        line.copy_from_slice(&src[s..s + n]);
+    }
+    Some(out)
+}
+
+/// Put `src` (`w` x `h`, from [`take_rect`]) back at (`x`, `y`) of `dst`, replacing what is there.
+pub fn put_rect(dst: &mut tiny_skia::PixmapMut, src: &Pixmap, x: i32, y: i32, w: i32, h: i32) {
+    if x < 0 || y < 0 || w as u32 != src.width() || h as u32 != src.height() || x + w > dst.width() as i32 || y + h > dst.height() as i32 {
+        return;
+    }
+    let (row, n) = (dst.width() as usize * 4, w as usize * 4);
+    let dd = dst.data_mut();
+    for (j, line) in src.data().chunks_exact(n).enumerate() {
+        let d = (y as usize + j) * row + x as usize * 4;
+        dd[d..d + n].copy_from_slice(line);
     }
 }
 
