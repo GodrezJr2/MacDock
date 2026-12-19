@@ -2533,7 +2533,8 @@ impl Dock {
         // nothing moving and the pointer is away: stop ticking until something wakes us
         let peeking = now < self.peek_until && !self.fullscreen;
         let hide_target = if slides && !peeking && now_secs(now, self.last_near) >= 0.35 { 1.0 } else { 0.0 };
-        if settled && self.hide == hide_target && !hovering && self.items.iter().all(|i| !i.leaving) {
+        // a resting pointer does not keep us awake: move and leave messages wake us, and the magnify only needs frames while it moves
+        if settled && self.hide == hide_target && self.items.iter().all(|i| !i.leaving) {
             self.awake = false; // sleep in GetMessage until the pointer, a timer or a launch wakes us
         }
     }
