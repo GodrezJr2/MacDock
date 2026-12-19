@@ -6,6 +6,23 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-19
+
+### Fixed
+- The dock no longer keeps working while the pointer rests on it without moving: it sleeps until the pointer moves,
+  a window changes or an animation is due.
+- With "Bottom dock on every monitor" on and screens of different sizes, the Trash and Downloads tiles made the docks
+  redraw themselves about four times a second and start a new lookup thread each time, because the docks kept
+  replacing each other's cached icon. Each icon size now keeps its own. Idle CPU with Live glass off dropped from
+  about 4% to about 1% of one core on a three-monitor laptop.
+- Action Center badges read the notifications database only when it has changed, instead of every 3 s per dock.
+
+### Changed
+- Live glass costs much less while a busy window (a terminal printing, a video) sits behind the dock. The dock only
+  blurs the strip under the plate, ignores changes beside it, and redraws and pushes only the plate's box. The work
+  on the dock's own thread per captured frame went from about 5.3 ms to 1.4 ms; the whole app went from about 9-10%
+  to about 6% of one core in the same test. The glass looks the same.
+
 ## [0.8.4] - 2026-12-17
 
 ### Added
