@@ -57,6 +57,8 @@ pub enum Key {
     DockTintStrength,
     /// the gap between the dock and the screen edge it sits on, in DIPs
     DockGap,
+    /// the dock plate's corner radius, in DIPs
+    DockRadius,
     /// 0 left, 1 bottom, 2 right
     DockPosition,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
@@ -69,6 +71,8 @@ pub enum Key {
     Snow,
     /// the menu bar goes solid while a maximized window is under it
     MenuBarSolid,
+    /// hide the menu bar while an app window is focused; reveal on top-edge hover
+    MenuBarAutoHide,
     FullscreenReveal,
     /// 0 the fan of cards, 1 the picker (live previews)
     WindowPreview,
@@ -111,7 +115,7 @@ const CUSTOM_RGB: f64 = 1000.0;
 /// Write a change into a config. Returns false if nothing changed.
 pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
     let on = v >= 0.5;
-    let before = (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap);
+    let before = (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap, c.dock_radius);
     let flag = match k {
         Key::IconSize => {
             c.icon_size = v.round().clamp(config::ICON_SIZE.0, config::ICON_SIZE.1);
@@ -201,6 +205,10 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.dock_gap = v.round().clamp(config::DOCK_GAP.0, config::DOCK_GAP.1);
             None
         }
+        Key::DockRadius => {
+            c.dock_radius = v.round().clamp(config::DOCK_RADIUS.0, config::DOCK_RADIUS.1);
+            None
+        }
         Key::DockTintStrength => {
             let s = ((v * 20.0).round() / 20.0).clamp(0.0, 1.0);
             let changed = c.dock_tint_strength != s;
@@ -230,6 +238,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::ClaudeOAuth => Some(&mut c.claude_usage_oauth),
         Key::TrayIcons => Some(&mut c.tray_icons),
         Key::MenuBarSolid => Some(&mut c.menu_bar_solid),
+        Key::MenuBarAutoHide => Some(&mut c.menu_bar_auto_hide),
         Key::Genie => Some(&mut c.genie),
         Key::ReduceMotion => Some(&mut c.reduce_motion),
         Key::LiveGlass => Some(&mut c.live_glass),
@@ -242,7 +251,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             *f = on;
             changed
         }
-        None => before != (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap),
+        None => before != (c.icon_size, c.magnify, c.genie_ms, c.magnify_speed, c.hide_delay_ms, c.hide_speed, c.dock_gap, c.dock_radius),
     }
 }
 
@@ -363,6 +372,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
             ];
             if c.dock_tint == "color" { glass.push(Row::Swatches(Key::DockTintColor, "Tint colour")); }
             if c.dock_tint != "none" { glass.push(Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0)); }
+            glass.push(Row::Slider(Key::DockRadius, "Corner radius", config::DOCK_RADIUS.0, config::DOCK_RADIUS.1));
             v.push(("Glass", glass));
             v.push(("", vec![Row::Dropdown(Key::InterfaceFont), Row::Choice(Key::LaunchpadStyle, "All apps", &STYLE_NAMES)]));
             let mut xmas = vec![Row::Choice(Key::Seasonal, "Christmas theme", &SEASON_NAMES)];
@@ -372,6 +382,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
         2 => {
             let mut bar = vec![Row::Switch(Key::MenuBar, "Menu bar")];
             if c.menu_bar {
+                bar.push(Row::Switch(Key::MenuBarAutoHide, "Hide menu bar when an app is open"));
                 bar.push(Row::Switch(Key::BatteryPct, "Battery percentage"));
                 bar.push(Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"));
                 bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
@@ -463,7 +474,7 @@ impl Settings {
     fn label(&self, k: Key) -> String {
         let v = self.value(k);
         match k {
-            Key::IconSize | Key::DockGap => crate::i18n::fmt!("{v:.0} px", "{v:.0} 像素"),
+            Key::IconSize | Key::DockGap | Key::DockRadius => crate::i18n::fmt!("{v:.0} px", "{v:.0} 像素"),
             Key::Magnify => {
                 if v <= 1.001 {
                     t("Off").into()
@@ -680,6 +691,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
         Key::DockTintStrength => c.dock_tint_strength,
         Key::DockGap => c.dock_gap,
+        Key::DockRadius => c.dock_radius,
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -703,6 +715,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::ClaudeOAuth => b(c.claude_usage_oauth),
         Key::TrayIcons => b(c.tray_icons),
         Key::MenuBarSolid => b(c.menu_bar_solid),
+        Key::MenuBarAutoHide => b(c.menu_bar_auto_hide),
         Key::Genie => b(c.genie),
         Key::ReduceMotion => b(c.reduce_motion),
         Key::LiveGlass => b(c.live_glass),
@@ -716,12 +729,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 48] = [
+const ALL: [Key; 50] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+    Key::HideTaskbar, Key::MenuBar, Key::MenuBarAutoHide, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce, Key::BounceUntilOpened,
-    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::MenuBarSolid,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockRadius, Key::DockPosition, Key::MenuBarSolid,
     Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
@@ -1033,6 +1046,11 @@ mod tests {
         assert!(apply(&mut c, Key::AutoHide, 1.0));
         assert!(c.auto_hide);
         assert!(!apply(&mut c, Key::AutoHide, 1.0));
+        assert!(!c.menu_bar_auto_hide);
+        assert!(apply(&mut c, Key::MenuBarAutoHide, 1.0));
+        assert!(c.menu_bar_auto_hide);
+        assert!(apply(&mut c, Key::MenuBarAutoHide, 0.0));
+        assert!(!c.menu_bar_auto_hide);
         apply(&mut c, Key::GenieMs, 99999.0);
         assert_eq!(c.genie_ms, config::GENIE_MS.1);
         apply(&mut c, Key::IconSize, 47.6);
@@ -1081,6 +1099,19 @@ mod tests {
         assert_eq!(c.dock_gap, 0.0);
         assert!(apply(&mut c, Key::DockGap, 99.0));
         assert_eq!(c.dock_gap, config::DOCK_GAP.1);
+    }
+
+    #[test]
+    fn dock_radius_rounds_and_clamps() {
+        let mut c = Config::default();
+        assert_eq!(c.dock_radius, config::DEFAULT_DOCK_RADIUS);
+        assert!(apply(&mut c, Key::DockRadius, 12.6));
+        assert_eq!(c.dock_radius, 13.0);
+        assert!(!apply(&mut c, Key::DockRadius, 13.0));
+        assert!(apply(&mut c, Key::DockRadius, -4.0));
+        assert_eq!(c.dock_radius, config::DOCK_RADIUS.0);
+        assert!(apply(&mut c, Key::DockRadius, 99.0));
+        assert_eq!(c.dock_radius, config::DOCK_RADIUS.1);
     }
 
     #[test]

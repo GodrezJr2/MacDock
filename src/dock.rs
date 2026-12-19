@@ -30,7 +30,6 @@ use crate::{push, taskbar, tile, Ev};
 
 // macOS: the glass above and below a tile is ~35% of the tile (tiles fill ~88% of their box)
 const PAD: f64 = 13.0;
-const RADIUS: f64 = 24.0;
 const PAD_X: f64 = 8.0;
 const CB_APPBAR: u32 = WM_APP + 1;
 const TIMER_REFRESH: usize = 1;
@@ -123,8 +122,12 @@ thread_local! {
     static SHELLHOOK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn fresh_used(layer: &Option<([u32; 6], Pixmap, i32, i32)>, key: &[u32; 6]) -> bool {
+fn fresh_used(layer: &Option<([u32; 7], Pixmap, i32, i32)>, key: &[u32; 7]) -> bool {
     layer.as_ref().is_some_and(|l| &l.0 == key)
+}
+
+fn clamp_plate_radius(requested: f64, plate_h: f64) -> f64 {
+    requested.clamp(0.0, (plate_h / 2.0).max(0.0))
 }
 
 /// Quantize a glass-cache coordinate. `as u32` turns every negative into 0, so a left dock's slide
@@ -166,7 +169,7 @@ fn previews_hide() {
 }
 
 /// The pointer is the user's to point with: no button held, not hidden and not confined by the app in front.
-fn pointer_free() -> bool {
+pub(crate) fn pointer_free() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
     unsafe {
         if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0) {
@@ -510,7 +513,7 @@ pub struct Dock {
     bd_timer: bool,
     wall_strip: Option<(windows::Win32::Foundation::RECT, usize, Pixmap)>, // the wallpaper under the plate, scaled once
     over: Option<Pixmap>, // icons, rim, labels: everything drawn over the glass
-    glass_layer: Option<([u32; 6], Pixmap, i32, i32)>, // the finished glass, kept while the plate and what is behind stay put
+    glass_layer: Option<([u32; 7], Pixmap, i32, i32)>, // the finished glass, kept while the plate and what is behind stay put
     behind: Option<(windows::Win32::Foundation::RECT, u64, usize, Pixmap)>, // the composed backdrop, kept while nothing behind changes
     label: Option<(String, Pixmap)>,
     label_alpha: f64,
@@ -695,10 +698,15 @@ impl Dock {
         (self.b() * 0.14).round()
     }
 
+    /// Effective corner radius of the dock plate, clamped to half its thickness so small docks stay pill-shaped.
+    fn plate_radius(&self) -> f64 {
+        clamp_plate_radius(self.cfg.dock_radius, self.plate_h())
+    }
+
     /// Space before the first icon and after the last. A side plate's end caps are round, so the inset
-    /// is the corner radius; otherwise an icon near the end draws past the glass.
+    /// is at least the corner radius (and always at least PAD_X on sharp docks).
     fn along_pad(&self) -> f64 {
-        if self.edge().vertical() { RADIUS } else { PAD_X }
+        if self.edge().vertical() { self.plate_radius().max(PAD_X) } else { PAD_X }
     }
     fn plate_h(&self) -> f64 {
         self.b() + PAD * 2.0
@@ -958,8 +966,17 @@ impl Dock {
             self.drawn.clear();
             self.wake();
         }
-        // the gap moves the window and the AppBar strip, so it is laid out again like a size change
-        let look = old.icon_size != self.cfg.icon_size || old.magnify != self.cfg.magnify || old.icon_tiles != self.cfg.icon_tiles || old.dock_gap != self.cfg.dock_gap;
+        // the gap moves the window and the AppBar strip, so it is laid out again like a size change;
+        // radius changes clear the cached glass live and only re-layout on side docks (where along_pad follows radius)
+        let radius_changed = old.dock_radius != self.cfg.dock_radius;
+        if radius_changed {
+            self.glass_layer = None;
+        }
+        let look = old.icon_size != self.cfg.icon_size
+            || old.magnify != self.cfg.magnify
+            || old.icon_tiles != self.cfg.icon_tiles
+            || old.dock_gap != self.cfg.dock_gap
+            || (radius_changed && self.edge().vertical());
         if relayout && (look || self.look_pending) {
             self.look_pending = false;
             self.apply_display();
@@ -2493,7 +2510,7 @@ impl Dock {
             self.fan_tick(plate_bottom);
         }
         if self.cfg.festive() && self.cfg.snow && !side {
-            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: RADIUS as f32 };
+            let p = crate::dock_snow::Plate { left: self.plate_left as f32, top: plate_top as f32, width: self.plate_w as f32, radius: self.plate_radius() as f32 };
             let near = mx >= self.plate_left - 24.0 && mx <= self.plate_left + self.plate_w + 24.0 && my >= plate_top - 40.0 && my <= self.win_h + 2.0;
             if near && self.hide < 0.5 && !self.dragging && self.pressed.is_none() {
                 self.snow.brush(mx as f32, my as f32, p);
@@ -2652,6 +2669,7 @@ impl Dock {
                 it.badge_text.as_ref().map_or(0, |t| t.1.data().as_ptr() as u64),
             ]);
         }
+        k.push(f(self.plate_radius()));
         k.push(self.snow.gen);
         k.push(self.backdrop_gen); // last: a frame differing only here redraws just the glass
         k
@@ -2729,13 +2747,14 @@ impl Dock {
                 DockEdge::Left | DockEdge::Right => (cross, along),
             }
         };
+        let rad = self.plate_radius() as f32;
         let Some(surface) = self.surface.as_mut() else { return };
         let mut pm = surface.pixmap();
         pm.fill(Color::TRANSPARENT);
 
         let base = Transform::from_scale(dpi as f32, dpi as f32).pre_translate(sox as f32, soy as f32);
         let (pl, pt, pwid, phgt) = (plx as f32, ply as f32, plw as f32, plh as f32);
-        let plate = gfx::rrect(pl, pt, pwid, phgt, RADIUS as f32);
+        let plate = gfx::rrect(pl, pt, pwid, phgt, rad);
         // colours are (b, g, r, a): the surface is BGRA
         let white = |a: u8| Color::from_rgba8(255, 255, 255, a);
 
@@ -2744,7 +2763,7 @@ impl Dock {
             // Only the ring outside the plate is filled: the glass covers the rest.
             for i in 1..=6 {
                 let g = i as f32 * 1.0;
-                let ring = gfx::rrect(pl - g, pt - g + 1.5, pwid + g * 2.0, phgt + g * 2.0, RADIUS as f32 + g).map(|outer| {
+                let ring = gfx::rrect(pl - g, pt - g + 1.5, pwid + g * 2.0, phgt + g * 2.0, rad + g).map(|outer| {
                     let mut pb = PathBuilder::new();
                     pb.push_path(&outer);
                     pb.push_path(plate);
@@ -2805,11 +2824,12 @@ impl Dock {
             let gkey = [
                 glass_key_px((pl + sox as f32) * d), glass_key_px((pt + soy as f32) * d), glass_key_px(pwid * d), glass_key_px(phgt * d),
                 glass_key_px(win_x as f32 * d) ^ glass_key_px(win_y as f32 * d).rotate_left(16), (self.backdrop_gen as u32) ^ (glass_id as u32),
+                glass_key_px(rad * d),
             ];
             if !fresh_used(&self.glass_layer, &gkey) || self.glass_layer.is_none() {
                 self.glass_layer = self.behind.as_ref().map(|c| &c.3).and_then(|g| {
                     gfx::liquid_glass(
-                        g, (pl + sox as f32) * d, (pt + soy as f32) * d, pwid * d, phgt * d, RADIUS as f32 * d, 16.0 * d,
+                        g, (pl + sox as f32) * d, (pt + soy as f32) * d, pwid * d, phgt * d, rad * d, 16.0 * d,
                         ((win_x * dpi) as f32, (win_y * dpi) as f32), (region.left as f32, region.top as f32),
                     )
                 }).map(|(mut p, x, y)| {
@@ -2882,20 +2902,20 @@ impl Dock {
             // macOS edge: a faint dark outline for separation, and a thin light rim just inside it,
             // brightest along the top like light catching glass
             let hair = Stroke { width: 1.0 / dpi as f32, ..Default::default() };
-            if let Some(edge) = gfx::rrect(pl, pt, pwid, phgt, RADIUS as f32) {
+            if let Some(edge) = gfx::rrect(pl, pt, pwid, phgt, rad) {
                 let mut dark = Paint::default();
                 dark.anti_alias = true;
                 dark.set_color(Color::from_rgba8(0, 0, 0, 0x38));
                 pm.stroke_path(&edge, &dark, &hair, base, None);
             }
             let inset = 1.0 / dpi as f32;
-            if let (Some(g), Some(rim)) = (grad(0x66, 0x14), gfx::rrect(pl + inset, pt + inset, pwid - inset * 2.0, phgt - inset * 2.0, RADIUS as f32 - inset)) {
+            if let (Some(g), Some(rim)) = (grad(0x66, 0x14), gfx::rrect(pl + inset, pt + inset, pwid - inset * 2.0, phgt - inset * 2.0, (rad - inset).max(0.0))) {
                 paint.shader = g;
                 pm.stroke_path(&rim, &paint, &hair, base, None);
             }
             if self.cfg.festive() && self.cfg.snow && !vertical {
                 // Christmas: snow lying along the top of the dock (the pointer brushes it off)
-                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: RADIUS as f32 }, !self.system_dark);
+                self.snow.draw(&mut pm, base, crate::dock_snow::Plate { left: pl, top: pt, width: pwid, radius: rad }, !self.system_dark);
             }
         }
         for &sx in &self.seps {
@@ -3543,5 +3563,18 @@ mod apps_icon_tests {
         let t = crate::tile::make(&super::apps_icon().unwrap(), 128).unwrap();
         let path = format!(r"{}\target\apps_icon.png", env!("CARGO_MANIFEST_DIR"));
         assert!(crate::gfx::save_png(&path, t.width(), t.height(), t.data()));
+    }
+}
+
+#[cfg(test)]
+mod radius_tests {
+    #[test]
+    fn plate_radius_clamps_to_half_height() {
+        assert_eq!(super::clamp_plate_radius(-10.0, 78.0), 0.0);
+        assert_eq!(super::clamp_plate_radius(0.0, 78.0), 0.0);
+        assert_eq!(super::clamp_plate_radius(24.0, 78.0), 24.0);
+        assert_eq!(super::clamp_plate_radius(40.0, 78.0), 39.0);
+        assert_eq!(super::clamp_plate_radius(40.0, 90.0), 40.0);
+        assert_eq!(super::clamp_plate_radius(24.0, 0.0), 0.0);
     }
 }

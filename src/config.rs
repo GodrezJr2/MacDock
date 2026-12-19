@@ -9,6 +9,8 @@ pub struct Config {
     pub magnify: f64,
     /// Gap between the dock and the screen edge it sits on, in DIPs (0: the plate touches the edge).
     pub dock_gap: f64,
+    /// Corner radius of the dock plate, in DIPs (0: square, clamped to half the plate height).
+    pub dock_radius: f64,
     /// Which screen edge the dock sits on: "left", "bottom" or "right".
     pub dock_position: String,
     pub hide_taskbar: bool,
@@ -114,6 +116,10 @@ pub struct Config {
     /// away with the dock until that app leaves). Exclusive full screen, which nothing can be drawn over, still
     /// sends it away.
     pub menu_bar_fullscreen: bool,
+    /// Hide the menu bar when an application window is active/focused (stays visible on the empty desktop);
+    /// off by default so upgrades keep the menu bar visible. Hovering the top edge reveals an opaque bar
+    /// and pushes app windows below it.
+    pub menu_bar_auto_hide: bool,
     /// Keys we don't know (written by a newer build) survive a save.
     extra: Map<String, Value>,
 }
@@ -126,6 +132,9 @@ pub const HIDE_DELAY_MS: (f64, f64) = (0.0, 2000.0);
 pub const SPEED: (f64, f64) = (0.25, 4.0);
 /// Settings slider range for the gap under the dock, in DIPs
 pub const DOCK_GAP: (f64, f64) = (0.0, 24.0);
+/// Settings slider range for the dock plate's corner radius, in DIPs (clamped to half the plate height when drawn).
+pub const DOCK_RADIUS: (f64, f64) = (0.0, 40.0);
+pub const DEFAULT_DOCK_RADIUS: f64 = 24.0;
 
 /// `DockPosition` values, in the order Settings shows them.
 pub const POSITIONS: [&str; 3] = ["left", "bottom", "right"];
@@ -319,6 +328,7 @@ impl Default for Config {
             icon_size: 52.0,
             magnify: 1.75,
             dock_gap: 6.0,
+            dock_radius: DEFAULT_DOCK_RADIUS,
             dock_position: "bottom".into(),
             hide_taskbar: true,
             menu_bar: true,
@@ -369,6 +379,7 @@ impl Default for Config {
             window_dots: false,
             click_cycles: false,
             menu_bar_fullscreen: false, // a full-screen video keeps the whole screen unless asked
+            menu_bar_auto_hide: false, // opt in: upgraded setups keep the menu bar visible until turned on
             extra: Map::new(),
         }
     }
@@ -438,6 +449,7 @@ impl Config {
         b("WindowDots", &mut c.window_dots);
         b("ClickCycles", &mut c.click_cycles);
         b("MenuBarFullscreen", &mut c.menu_bar_fullscreen);
+        b("MenuBarAutoHide", &mut c.menu_bar_auto_hide);
         if let Some(s) = v.remove("Seasonal").and_then(|x| x.as_str().map(String::from)) {
             if ["auto", "on", "off"].contains(&s.as_str()) {
                 c.seasonal = s;
@@ -504,6 +516,9 @@ impl Config {
         }
         if let Some(x) = v.remove("DockGap").and_then(|x| x.as_f64()) {
             c.dock_gap = x.clamp(DOCK_GAP.0, DOCK_GAP.1);
+        }
+        if let Some(x) = v.remove("DockRadius").and_then(|x| x.as_f64()) {
+            c.dock_radius = x.clamp(DOCK_RADIUS.0, DOCK_RADIUS.1);
         }
         c.extra = v;
         // docks set up before the Apps item existed get it once, after Finder (File Explorer) as on macOS;
@@ -582,8 +597,10 @@ impl Config {
         }
         // written apart: one more key in the json! above overflows the macro's recursion limit
         m.insert("DockGap".into(), json!(self.dock_gap));
+        m.insert("DockRadius".into(), json!(self.dock_radius));
         m.insert("DockPosition".into(), json!(self.dock_position));
         m.insert("MenuBarSolidWhenMaximized".into(), json!(self.menu_bar_solid));
+        m.insert("MenuBarAutoHide".into(), json!(self.menu_bar_auto_hide));
         Value::Object(m)
     }
 
@@ -769,6 +786,36 @@ mod tests {
         let bottom_small = icon_cross(DockEdge::Bottom, 800.0, 8.0, 40.0, 0.0);
         let bottom_big = icon_cross(DockEdge::Bottom, 800.0, 8.0, 70.0, 0.0);
         assert!(bottom_big < bottom_small);
+    }
+
+    #[test]
+    fn menu_bar_auto_hide_defaults_off_and_round_trips() {
+        assert!(!Config::default().menu_bar_auto_hide);
+        let legacy = Config::from_value(Some(json!({ "MenuBar": true, "AppsInDock": true }))).unwrap();
+        assert!(!legacy.menu_bar_auto_hide);
+        assert_eq!(legacy.to_value()["MenuBarAutoHide"], Value::Bool(false));
+
+        let on = Config::from_value(Some(json!({ "MenuBarAutoHide": true, "AppsInDock": true }))).unwrap();
+        assert!(on.menu_bar_auto_hide);
+        let again = Config::from_value(Some(on.to_value())).unwrap();
+        assert!(again.menu_bar_auto_hide);
+    }
+
+    #[test]
+    fn dock_radius_defaults_clamps_and_round_trips() {
+        assert_eq!(Config::default().dock_radius, DEFAULT_DOCK_RADIUS);
+        let legacy = Config::from_value(Some(json!({ "MenuBar": true, "AppsInDock": true }))).unwrap();
+        assert_eq!(legacy.dock_radius, DEFAULT_DOCK_RADIUS);
+        assert_eq!(legacy.to_value()["DockRadius"], json!(DEFAULT_DOCK_RADIUS));
+
+        let custom = Config::from_value(Some(json!({ "DockRadius": 12.0, "AppsInDock": true }))).unwrap();
+        assert_eq!(custom.dock_radius, 12.0);
+        assert_eq!(Config::from_value(Some(custom.to_value())).unwrap().dock_radius, 12.0);
+
+        let low = Config::from_value(Some(json!({ "DockRadius": -5.0, "AppsInDock": true }))).unwrap();
+        assert_eq!(low.dock_radius, DOCK_RADIUS.0);
+        let high = Config::from_value(Some(json!({ "DockRadius": 99.0, "AppsInDock": true }))).unwrap();
+        assert_eq!(high.dock_radius, DOCK_RADIUS.1);
     }
 
     #[test]

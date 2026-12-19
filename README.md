@@ -252,6 +252,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, a folder (a click opens it), or `macdock:apps` for the Apps item |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
+| `DockRadius` | `24` | Corner radius of the dock plate, in DIPs (`0` = square, `40` = pill) |
 | `DockPosition` | `"bottom"` | Dock edge: `"left"`, `"bottom"` or `"right"`. Left and right stack icons vertically and magnify them inward, and the dock is only on the monitor at that edge of the desktop. The wireless-battery tile is a wide chip on the bottom and one square icon on a side |
 | `Magnify` | `1.75` | Size of the icon under the pointer, relative to rest |
 | `AutoHide` | `false` | Slide the dock away until the pointer touches its screen edge |
@@ -269,6 +270,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `AppSwitcher` | `true` | macOS-style Alt+Tab (off = the Windows switcher) |
 | `FullscreenReveal` | `false` | Resting the pointer on the dock's screen edge brings it up over a full-screen app |
 | `MenuBarFullscreen` | `false` | The menu bar stays visible, on top, while a full-screen app is in front |
+| `MenuBarAutoHide` | `false` | Hide the menu bar while an app window is focused; hover the top edge to reveal it and push apps below it |
 | `WindowFan` | `true` | Resting on an app with two or more windows shows them inward from its icon: above a bottom dock, beside a side dock |
 | `WindowPreview` | `"fan"` | How they are shown: `"fan"` (the hand of cards) or `"picker"` (a row of live previews with titles and close buttons) |
 | `WindowDots` | `false` | A running dot per window, up to three, on the screen-edge side of the icon (off = always one) |

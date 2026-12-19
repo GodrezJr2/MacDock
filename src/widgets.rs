@@ -295,6 +295,13 @@ impl Widgets {
     }
 
     fn place(&mut self) {
+        self.place_with_glass(true);
+    }
+
+    /// Recompute widget geometry and position. When `force_glass` is false (e.g. SPI_SETWORKAREA from
+    /// dynamic menu bar AppBar updates) and nothing moved or resized, preserve the cached glass and skip repaint.
+    fn place_with_glass(&mut self, force_glass: bool) -> bool {
+        let prev = (self.pos, self.size, self.s);
         self.s = unsafe { GetDpiForSystem() } as f32 / 96.0;
         let u = self.u();
         let (cells, cols, rows) = self.cfg.pack();
@@ -307,14 +314,18 @@ impl Widgets {
         self.size = if self.cfg.tiles.is_empty() { (1, 1) } else { (span(cols), span(rows)) };
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         let wa = work_area();
+        let app_cfg = crate::config::Config::load();
+        // When MenuBarAutoHide releases the top AppBar, wa.top is 0 even though the menu bar still sits at the top
+        // on the empty desktop: keep top-corner widgets below the 30 DIP bar strip so they never collide with it.
+        let top_wa = if app_cfg.menu_bar { wa.top.max((30.0 * self.s).round() as i32) } else { wa.top };
         // the tiles' edge 20 DIP in from the side, 16 from the top (the window's shadow margin hangs past it)
         let side = ((20.0 - MARGIN) * self.s) as i32 - (m - MARGIN * self.s) as i32;
         let top = ((16.0 - MARGIN) * self.s) as i32 - (m - MARGIN * self.s) as i32;
         let corner = |p: &str| match p {
-            "top-left" => (wa.left + side, wa.top + top),
+            "top-left" => (wa.left + side, top_wa + top),
             "bottom-right" => (wa.right - side - w, wa.bottom - side - h),
             "bottom-left" => (wa.left + side, wa.bottom - side - h),
-            _ => (wa.right - side - w, wa.top + top),
+            _ => (wa.right - side - w, top_wa + top),
         };
         self.pos = match (self.cfg.position.as_str(), self.cfg.offset) {
             ("custom", Some(off)) => {
@@ -325,14 +336,18 @@ impl Widgets {
             }
             (p, _) => corner(p),
         };
+        if !force_glass && prev == (self.pos, self.size, self.s) && self.glass.is_some() {
+            return false;
+        }
         unsafe {
             let after = if RAISED.with(|r| r.get()) { HWND_TOPMOST } else { HWND_BOTTOM };
             let _ = SetWindowPos(self.hwnd, after, self.pos.0, self.pos.1, w, h, SWP_NOACTIVATE);
         }
-        self.festive = crate::config::Config::load().festive();
+        self.festive = app_cfg.festive();
         self.glass = None;
         self.faces.clear(); // the dial is drawn at the scale of the moment
         self.shown.clear();
+        true
     }
 
     /// Build the shadow and glass tile backings once.
@@ -1576,9 +1591,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 SetTimer(h, TIMER_WALLPAPER, 3500, None);
             }
             // wallpaper, work area (menu bar / dock reserve), resolution or scale changed
+            let work_area_only = msg == WM_SETTINGCHANGE && wp.0 == 0x2F /* SPI_SETWORKAREA */;
             with(|w| {
-                w.place();
-                w.render();
+                if w.place_with_glass(!work_area_only) {
+                    w.render();
+                }
             });
             return LRESULT(0);
         }

@@ -79,7 +79,7 @@ impl Plate {
 
     fn taper(&self, x: f32) -> f32 {
         let (x0, x1) = self.span();
-        let d = ((x - x0).min(x1 - x) / (self.radius * 1.5)).clamp(0.0, 1.0);
+        let d = ((x - x0).min(x1 - x) / (self.radius * 1.5).max(10.0)).clamp(0.0, 1.0);
         d.sqrt() * (2.0 - d).min(1.0)
     }
 
@@ -422,6 +422,11 @@ mod tests {
         }
         assert!(s.falling());
         assert!(s.fill.iter().all(|&f| f <= BANK + 0.01));
+        // radius 0 (sharp square dock) must never divide by zero or yield NaN
+        let sq = Plate { radius: 0.0, ..P };
+        assert!(sq.taper(sq.left).is_finite());
+        assert!(sq.taper(sq.left + 100.0).is_finite());
+        assert_eq!(sq.edge(sq.left), sq.top);
         // far above the dock: nothing
         let mut t = Pile::new();
         t.brush(100.0, 0.0, P);

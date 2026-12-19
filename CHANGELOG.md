@@ -6,6 +6,10 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Settings → Appearance → Glass → "Corner radius" (`DockRadius`, `0–40 px`, default `24 px`): adjust the dock plate's corner rounding live, from crisp square corners to a full pill cap.
+- Settings → Menu Bar → "Hide menu bar when an app is open" (`MenuBarAutoHide`, off by default, also in the Windows-logo menu as "Hide Menu Bar in Apps"): hide the menu bar while an app window is focused, keeping it visible on the empty desktop. Resting the pointer on the top edge reveals an opaque menu bar and pushes app windows below it.
+
 ## [0.8.4] - 2026-12-17
 
 ### Added

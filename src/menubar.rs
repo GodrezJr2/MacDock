@@ -4,11 +4,12 @@
 //! behind it, reserved as an AppBar so maximized windows stop under it. Drawn only when something changes.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTEM_POWER_STATUS};
@@ -39,6 +40,11 @@ const TIMER_DISPLAY: usize = 2;
 const TIMER_WALLPAPER: usize = 3;
 /// the solid-menu-bar crossfade (about 150 ms of 16 ms steps)
 const TIMER_SOLID: usize = 4;
+/// watches the top edge while the bar is auto-hidden over an active app
+const TIMER_EDGE: usize = 5;
+const EDGE_MS: u32 = 60;
+/// seconds the pointer rests on the top 2 px before revealing the auto-hidden menu bar
+const EDGE_DWELL: f64 = 0.15;
 const SOLID_STEP: f32 = 16.0 / 150.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -78,6 +84,7 @@ pub enum BarOpt {
     BatteryPercent,
     AiUsage,
     TrayIcons,
+    AutoHideMenuBar,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -426,6 +433,12 @@ pub fn create_window() -> HWND {
 
 // ------------------------------------------------------------------ the bar
 
+struct PushedWindow {
+    hwnd: HWND,
+    orig: RECT,
+    placed: RECT,
+}
+
 pub struct MenuBar {
     pub hwnd: HWND,
     shell: Shell,
@@ -433,6 +446,8 @@ pub struct MenuBar {
     screen_w: f64,
     screen_h: f64,
     appbar: bool,
+    reserved_h: Option<i32>,
+    pushed: Vec<PushedWindow>,
     hidden: bool,
     /// up over a full-screen app: drawn on a dark strip of its own (see set_over_app)
     over_app: bool,
@@ -459,6 +474,21 @@ pub struct MenuBar {
     tracking: bool,
     dirty: bool,
     pub auto_hide_dock: bool,
+    started: bool,
+    auto_hide: bool,      // Settings: hide menu bar when an app window is focused (off by default)
+    app_active: bool,     // a real app window is focused (false on empty Desktop)
+    concealed: bool,      // window is SW_HIDE while auto-hidden over an app
+    revealed_over_app: bool, // auto-hidden bar is currently revealed above an active app (owns dynamic AppBar)
+    bar_pinned: bool,     // a modal menu or bar-anchored flyout is open
+    flyout_pinned: bool,  // a non-centred drop-down flyout is open
+    slide: f64,           // 0 = fully visible, 1 = slid above y = 0
+    awake: bool,          // true while sliding in/out or waiting to slide out
+    clock_t: Instant,
+    last_t: f64,
+    edge_since: Option<Instant>,
+    last_near: Instant,
+    hide_delay_ms: f64,
+    hide_speed: f64,
     solid_opt: bool,      // Settings: go solid while a maximized window is under the bar
     covered: bool,        // such a window is under the bar now
     solid_mix: f32,       // 0 = the usual bar, 1 = solid; crossfades to `covered`
@@ -472,30 +502,50 @@ impl MenuBar {
         let b = power();
         let n = read_net();
         watch_net();
+        let now = Instant::now();
+        let past = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
         MenuBar {
-            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
+            hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, reserved_h: None, pushed: Vec::new(), hidden: false, over_app: false, tray, battery_pct,
             ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
+            started: false, auto_hide: false, app_active: false, concealed: false, revealed_over_app: false, bar_pinned: false, flyout_pinned: false,
+            slide: 0.0, awake: false, clock_t: now, last_t: 0.0, edge_since: None, last_near: past,
+            hide_delay_ms: 350.0, hide_speed: 1.0,
             solid_opt: false, covered: false, solid_mix: 0.0, solid_dark: false, reduce_motion: false,
         }
     }
 
     pub fn start(&mut self) {
+        self.started = true;
         self.load_frost();
-        unsafe {
-            SetTimer(self.hwnd, TIMER_TICK, 1000, None);
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-        }
         self.place();
-        self.on_foreground(unsafe { GetForegroundWindow() });
-        self.render();
+        let fg = unsafe { GetForegroundWindow() };
+        self.on_foreground(fg);
+        self.app_active = matches!(foreground_kind(fg), ForegroundKind::App);
+        if self.auto_hide && self.app_active {
+            // Start concealed immediately without flashing over an already-focused app
+            self.solid_dark = crate::sysctl::system_dark();
+            self.slide = 1.0;
+            self.concealed = true;
+            self.sync_edge_timer();
+        } else {
+            unsafe {
+                SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.sync_edge_timer();
+            self.render();
+        }
     }
 
     pub fn shutdown(&mut self) {
         self.unreserve();
+        self.restore_pushed_windows();
         unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_TICK);
+            let _ = KillTimer(self.hwnd, TIMER_EDGE);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -504,7 +554,7 @@ impl MenuBar {
         (v * self.dpi).round() as i32
     }
 
-    /// Stretch across the primary screen and reserve the strip.
+    /// Stretch across the primary screen and sync the top AppBar strip.
     fn place(&mut self) {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         (self.screen_w, self.screen_h, self.dpi) = (sw, sh, dpi);
@@ -513,9 +563,8 @@ impl MenuBar {
         }
         self.surface = None;
         self.dirty = true;
-        if !self.hidden {
-            self.reserve();
-        }
+        self.reserved_h = None; // height or monitor width may have changed
+        self.sync_appbar();
     }
 
     fn appbar_data(&self) -> APPBARDATA {
@@ -528,7 +577,32 @@ impl MenuBar {
         }
     }
 
+    fn want_appbar(&self) -> bool {
+        want_menu_bar_appbar(self.hidden, self.over_app, self.auto_hide, self.revealed_over_app)
+    }
+
+    fn sync_appbar(&mut self) {
+        if !self.auto_hide {
+            self.restore_pushed_windows();
+            if !self.hidden {
+                self.reserve();
+            }
+            return;
+        }
+        if self.want_appbar() {
+            self.reserve();
+            self.push_overlapping_windows();
+        } else {
+            self.unreserve();
+            self.restore_pushed_windows();
+        }
+    }
+
     fn reserve(&mut self) {
+        let h = self.px(H);
+        if self.appbar && self.reserved_h == Some(h) {
+            return;
+        }
         let mut d = self.appbar_data();
         unsafe {
             if !self.appbar {
@@ -537,21 +611,26 @@ impl MenuBar {
                 }
                 self.appbar = true;
             }
-            d.rc = RECT { left: 0, top: 0, right: self.px(self.screen_w), bottom: self.px(H) };
+            d.rc = RECT { left: 0, top: 0, right: self.px(self.screen_w), bottom: h };
             crate::taskbar::appbar_message(ABM_QUERYPOS, &mut d);
-            d.rc.bottom = d.rc.top + self.px(H);
-            crate::taskbar::appbar_message(ABM_SETPOS, &mut d);
+            d.rc.bottom = d.rc.top + h;
+            if crate::taskbar::appbar_message(ABM_SETPOS, &mut d) != 0 {
+                self.reserved_h = Some(h);
+            }
         }
     }
 
     /// Explorer owns AppBar registrations; a new shell starts with an empty list.
     pub fn shell_restarted(&mut self) {
         self.appbar = false;
-        self.reserve();
+        self.reserved_h = None;
+        if self.want_appbar() || (!self.auto_hide && !self.hidden) {
+            self.reserve();
+        }
     }
 
     pub fn ensure_reservation(&mut self) {
-        if !self.appbar {
+        if !self.appbar && (self.want_appbar() || (!self.auto_hide && !self.hidden)) {
             self.reserve();
         }
     }
@@ -563,6 +642,401 @@ impl MenuBar {
                 crate::taskbar::appbar_message(ABM_REMOVE, &mut d);
             }
             self.appbar = false;
+            self.reserved_h = None;
+        }
+    }
+
+    /// Push non-maximized visible app windows on the primary monitor whose visible top edge overlaps
+    /// the revealed menu bar cleanly below `y = bar_h` (maximized windows are already shifted by ABM_SETPOS).
+    fn push_overlapping_windows(&mut self) {
+        let bar_h = self.px(H);
+        let primary = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !unsafe { GetMonitorInfoW(primary, &mut mi).as_bool() } {
+            return;
+        }
+        let bar_bottom = mi.rcMonitor.top + bar_h;
+        let work_bottom = mi.rcWork.bottom;
+        let me = std::process::id();
+
+        let mut all: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+            (*(l.0 as *mut Vec<HWND>)).push(h);
+            true.into()
+        }
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize));
+        }
+        for h in all {
+            if self.pushed.iter().any(|p| p.hwnd == h) {
+                continue;
+            }
+            unsafe {
+                if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || IsZoomed(h).as_bool() {
+                    continue;
+                }
+                if shell::window_pid(h) == me {
+                    continue;
+                }
+                // Skip borderless/fullscreen windows (no title bar) and tool windows
+                let style = GetWindowLongPtrW(h, GWL_STYLE);
+                if style & WS_CAPTION.0 as isize != WS_CAPTION.0 as isize {
+                    continue;
+                }
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                if ex & WS_EX_TOOLWINDOW.0 as isize != 0 && ex & WS_EX_APPWINDOW.0 as isize == 0 {
+                    continue;
+                }
+                let mut cloaked = 0u32;
+                if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0 {
+                    continue;
+                }
+                let mut cls = [0u16; 64];
+                let n = GetClassNameW(h, &mut cls) as usize;
+                let class = String::from_utf16_lossy(&cls[..n]);
+                if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                    continue;
+                }
+                if MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != primary {
+                    continue;
+                }
+                let mut win = RECT::default();
+                if GetWindowRect(h, &mut win).is_err() {
+                    continue;
+                }
+                let mut ext = win;
+                let _ = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut ext as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32);
+                let Some(dst) = compute_push_rect(win, ext, bar_bottom, work_bottom) else {
+                    continue;
+                };
+                if SetWindowPos(h, HWND::default(), dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top, SWP_NOZORDER | SWP_NOACTIVATE).is_ok() {
+                    // Read back the actual rect in case the app quantizes height (e.g. classic consoles)
+                    let mut placed = dst;
+                    let _ = GetWindowRect(h, &mut placed);
+                    self.pushed.push(PushedWindow { hwnd: h, orig: win, placed });
+                }
+            }
+        }
+    }
+
+    /// Return non-maximized windows shifted by `push_overlapping_windows` back to their original rect,
+    /// skipping any window the user manually moved, resized, minimized or maximized in the meantime.
+    fn restore_pushed_windows(&mut self) {
+        if self.pushed.is_empty() {
+            return;
+        }
+        let entries = std::mem::take(&mut self.pushed);
+        for p in entries {
+            unsafe {
+                if !IsWindow(p.hwnd).as_bool() || !IsWindowVisible(p.hwnd).as_bool() || IsIconic(p.hwnd).as_bool() || IsZoomed(p.hwnd).as_bool() {
+                    continue;
+                }
+                let mut cur = RECT::default();
+                if GetWindowRect(p.hwnd, &mut cur).is_err() || !rect_matches_placed(cur, p.placed) {
+                    continue;
+                }
+                let _ = SetWindowPos(
+                    p.hwnd,
+                    HWND::default(),
+                    p.orig.left,
+                    p.orig.top,
+                    p.orig.right - p.orig.left,
+                    p.orig.bottom - p.orig.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    pub fn awake(&self) -> bool {
+        self.awake && !self.hidden && !self.concealed
+    }
+
+    pub fn is_concealed(&self) -> bool {
+        self.hidden || self.concealed
+    }
+
+    fn wake(&mut self) {
+        if !self.awake {
+            self.last_t = self.clock_t.elapsed().as_secs_f64();
+            self.awake = true;
+        }
+    }
+
+    fn expire_linger(&mut self) {
+        let now = Instant::now();
+        self.last_near = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+    }
+
+    fn is_pinned(&self) -> bool {
+        self.bar_pinned || self.flyout_pinned
+    }
+
+    fn sync_edge_timer(&self) {
+        let watch = self.started && self.auto_hide && !self.hidden && (self.app_active || self.concealed || self.slide > 0.0);
+        unsafe {
+            if watch {
+                SetTimer(self.hwnd, TIMER_EDGE, EDGE_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_EDGE);
+            }
+        }
+    }
+
+    fn cursor_pos() -> POINT {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        p
+    }
+
+    fn at_top_edge(&self) -> bool {
+        crate::display::Display::primary().at_top(Self::cursor_pos())
+    }
+
+    fn cursor_in_bar(&self) -> bool {
+        let p = Self::cursor_pos();
+        let r = crate::display::Display::primary().top_strip(self.px(H));
+        p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    }
+
+    /// Settings: hide the menu bar while an app window is active, releasing the top AppBar strip.
+    pub fn set_auto_hide(&mut self, on: bool) {
+        if on == self.auto_hide && self.started {
+            return;
+        }
+        self.auto_hide = on;
+        self.edge_since = None;
+        if !self.started {
+            return;
+        }
+        if on {
+            self.revealed_over_app = false;
+            self.set_covered(false);
+            self.poll_app_active();
+            if self.app_active {
+                self.solid_dark = crate::sysctl::system_dark();
+                self.dirty = true;
+                if self.cursor_in_bar() || self.is_pinned() {
+                    self.revealed_over_app = true;
+                    self.last_near = Instant::now();
+                } else {
+                    self.expire_linger();
+                }
+                self.wake();
+            }
+            self.sync_appbar();
+        } else {
+            self.revealed_over_app = false;
+            self.sync_appbar();
+            if !self.hidden {
+                if self.concealed {
+                    self.reveal_auto_hide();
+                }
+                self.dirty = true;
+                self.wake();
+            }
+        }
+        self.sync_edge_timer();
+        self.render();
+    }
+
+    /// Settings: match the dock's auto-hide delay and speed.
+    pub fn set_hide_timing(&mut self, delay_ms: f64, speed: f64) {
+        self.hide_delay_ms = delay_ms;
+        self.hide_speed = speed;
+    }
+
+    /// Check whether a user app window is currently focused (false on empty desktop).
+    pub fn poll_app_active(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        let active = match foreground_kind(fg) {
+            ForegroundKind::App => true,
+            ForegroundKind::Desktop => false,
+            ForegroundKind::Ignore => {
+                // Our own window (Settings, flyout, menu) or a transient shell popup is in front:
+                // verify whether the last real target window is still an active app window.
+                if self.target.0.is_null() || !unsafe { IsWindow(self.target) }.as_bool() {
+                    false
+                } else {
+                    match foreground_kind(self.target) {
+                        ForegroundKind::App => true,
+                        ForegroundKind::Desktop => false,
+                        ForegroundKind::Ignore => self.app_active,
+                    }
+                }
+            }
+        };
+        self.set_app_active(active);
+    }
+
+    fn set_app_active(&mut self, active: bool) {
+        if active == self.app_active {
+            return;
+        }
+        self.app_active = active;
+        self.edge_since = None;
+        if !self.auto_hide || !self.started {
+            return;
+        }
+        if active {
+            self.solid_dark = crate::sysctl::system_dark();
+            self.dirty = true;
+            if !self.hidden && !self.concealed {
+                if self.cursor_in_bar() || self.is_pinned() {
+                    self.revealed_over_app = true;
+                    self.last_near = Instant::now();
+                } else {
+                    self.revealed_over_app = false;
+                    self.expire_linger();
+                }
+                self.sync_appbar();
+                self.wake();
+            }
+        } else {
+            // Returned to the empty desktop: release dynamic AppBar and bring the transparent menu bar back
+            self.revealed_over_app = false;
+            self.sync_appbar();
+            self.dirty = true;
+            if !self.hidden {
+                if self.concealed {
+                    self.reveal_auto_hide();
+                } else {
+                    self.wake();
+                }
+            }
+        }
+        self.sync_edge_timer();
+        self.render();
+    }
+
+    fn conceal_auto_hide(&mut self) {
+        self.concealed = true;
+        self.revealed_over_app = false;
+        self.slide = 1.0;
+        self.awake = false;
+        self.hover = None;
+        self.tracking = false;
+        self.edge_since = None;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            let _ = KillTimer(self.hwnd, TIMER_TICK);
+        }
+        self.sync_appbar();
+        self.sync_edge_timer();
+    }
+
+    fn reveal_auto_hide(&mut self) {
+        if !self.concealed || self.hidden {
+            return;
+        }
+        self.concealed = false;
+        self.edge_since = None;
+        self.revealed_over_app = self.auto_hide && self.app_active;
+        // Reserve top AppBar and push overlapping windows down BEFORE showing the bar so it never covers them
+        self.sync_appbar();
+        if self.app_active {
+            self.solid_dark = crate::sysctl::system_dark();
+        }
+        unsafe {
+            SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+        }
+        self.tick();
+        self.dirty = true;
+        self.render_surface();
+        // Step the first frame before showing the window so it never flashes stale or 0-height pixels
+        self.last_t = self.clock_t.elapsed().as_secs_f64() - (1.0 / 60.0);
+        self.awake = true;
+        self.frame();
+        if self.concealed {
+            return;
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        crate::ensure_no_activate(self.hwnd);
+        self.sync_edge_timer();
+    }
+
+    fn edge_poll(&mut self) {
+        if !self.auto_hide || self.hidden {
+            return;
+        }
+        if self.concealed {
+            if !(self.at_top_edge() && crate::dock::pointer_free()) {
+                self.edge_since = None;
+                return;
+            }
+            let since = *self.edge_since.get_or_insert_with(Instant::now);
+            if since.elapsed().as_secs_f64() < EDGE_DWELL {
+                return;
+            }
+            self.edge_since = None;
+            self.last_near = Instant::now();
+            self.reveal_auto_hide();
+        } else if self.app_active {
+            if self.at_top_edge() || self.cursor_in_bar() || self.is_pinned() {
+                self.last_near = Instant::now();
+            } else if !self.awake {
+                self.wake();
+            }
+        }
+    }
+
+    /// Step the auto-hide slide animation once per DwmFlush refresh.
+    pub fn frame(&mut self) {
+        if self.hidden || self.concealed {
+            self.awake = false;
+            return;
+        }
+        let t = self.clock_t.elapsed().as_secs_f64();
+        let dt = (t - self.last_t).clamp(0.0, 0.05);
+        self.last_t = t;
+
+        let hovering = self.slide < 0.5 && self.cursor_in_bar();
+        let at_edge = self.at_top_edge() && crate::dock::pointer_free();
+        if hovering || at_edge || self.is_pinned() {
+            self.last_near = Instant::now();
+        }
+        let linger_ms = self.last_near.elapsed().as_secs_f64() * 1000.0;
+        let show = should_show_bar(self.auto_hide, self.app_active, self.is_pinned(), hovering, at_edge, linger_ms, self.hide_delay_ms);
+        let target = if show { 0.0 } else { 1.0 };
+        let rate = if show { 16.0 } else { 18.0 };
+        let k = if self.reduce_motion { 1.0 } else { 1.0 - (-dt * rate * self.hide_speed).exp() };
+        self.slide = approach(self.slide, target, k);
+        if !show && self.slide >= 0.97 {
+            self.slide = 1.0;
+        }
+
+        if self.dirty {
+            self.render_surface();
+        }
+        if !show && self.slide >= 1.0 {
+            self.conceal_auto_hide();
+            return;
+        }
+        self.present_slide();
+        // Keep awake while sliding, or while hovering/lingering over an active app so it can slide out
+        let settled = self.slide == target;
+        if settled && (!self.auto_hide || !self.app_active || self.is_pinned() || hovering) {
+            self.awake = false;
+            self.sync_edge_timer();
+        }
+    }
+
+    fn present_slide(&self) {
+        if self.hidden || self.concealed {
+            return;
+        }
+        let Some(sf) = self.surface.as_ref() else { return };
+        if let Some((crop_top, vis_h, alpha)) = slide_crop(self.slide, sf.h) {
+            if crop_top == 0 && alpha == 255 {
+                sf.present(self.hwnd, 0, 0);
+            } else {
+                sf.present_part_alpha(self.hwnd, (0, 0), (0, crop_top), sf.w as i32, vis_h, alpha);
+            }
         }
     }
 
@@ -573,6 +1047,7 @@ impl MenuBar {
     pub fn set_over_app(&mut self, on: bool) {
         if on != self.over_app {
             self.over_app = on;
+            self.sync_appbar();
             self.dirty = true;
             self.render();
         }
@@ -584,16 +1059,37 @@ impl MenuBar {
             return;
         }
         self.hidden = on;
+        self.edge_since = None;
         unsafe {
             if on {
+                self.revealed_over_app = false;
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 let _ = KillTimer(self.hwnd, TIMER_TICK);
+                let _ = KillTimer(self.hwnd, TIMER_EDGE);
+                self.awake = false;
+                if self.auto_hide {
+                    self.sync_appbar();
+                }
             } else {
-                SetTimer(self.hwnd, TIMER_TICK, 1000, None);
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                self.tick();
-                self.dirty = true;
-                self.render();
+                self.poll_app_active();
+                if self.auto_hide && self.app_active {
+                    self.concealed = true;
+                    self.revealed_over_app = false;
+                    self.slide = 1.0;
+                    self.sync_appbar();
+                    self.sync_edge_timer();
+                } else {
+                    self.concealed = false;
+                    self.revealed_over_app = false;
+                    self.slide = 0.0;
+                    self.sync_appbar();
+                    SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.tick();
+                    self.dirty = true;
+                    self.render();
+                    self.sync_edge_timer();
+                }
             }
         }
     }
@@ -604,6 +1100,11 @@ impl MenuBar {
         }
         let pid = shell::window_pid(h);
         if pid == std::process::id() {
+            return;
+        }
+        // Ignore transient tool windows (screenshot overlays, tooltips) so target stays on the real app
+        let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+        if ex & WS_EX_TOOLWINDOW.0 as isize != 0 && ex & WS_EX_APPWINDOW.0 as isize == 0 {
             return;
         }
         self.target = h;
@@ -699,6 +1200,9 @@ impl MenuBar {
                     }
                     self.tracking = true;
                 }
+                if self.auto_hide && self.app_active {
+                    self.last_near = Instant::now();
+                }
                 let h = self.slot_at(x);
                 if h != self.hover {
                     self.hover = h;
@@ -710,6 +1214,10 @@ impl MenuBar {
                 if self.hover.is_some() {
                     self.hover = None;
                     self.dirty = true;
+                }
+                if self.auto_hide && self.app_active && !self.is_pinned() {
+                    self.last_near = Instant::now();
+                    self.wake();
                 }
             }
             BarEv::Up(x) => {
@@ -738,13 +1246,17 @@ impl MenuBar {
                 self.load_frost();
             }
             BarEv::Timer(TIMER_SOLID) => self.step_solid(),
+            BarEv::Timer(TIMER_EDGE) => {
+                self.edge_poll();
+                return None;
+            }
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
                 SetTimer(self.hwnd, TIMER_DISPLAY, 400, None);
             },
             BarEv::AppBar(1 /* ABN_POSCHANGED */, _) => {
-                if !self.hidden {
+                if self.want_appbar() || (!self.auto_hide && !self.hidden) {
                     self.reserve();
                 }
             }
@@ -780,7 +1292,7 @@ impl MenuBar {
     /// Once per refresh (main.rs, next to the fullscreen check): is a maximized window under the bar? Asks Windows
     /// only while the option is on (a walk over the top-level windows); no hooks, no timer of its own.
     pub fn poll_covered(&mut self) {
-        if !self.solid_opt || self.hidden {
+        if !self.solid_opt || self.hidden || self.auto_hide {
             return;
         }
         // a full-screen window covers the bar too, but there the bar has its dark strip instead (set_over_app)
@@ -825,10 +1337,15 @@ impl MenuBar {
 
     /// A menu bar option changed in the Settings panel.
     pub fn set_option(&mut self, o: BarOpt, on: bool) {
+        if o == BarOpt::AutoHideMenuBar {
+            self.set_auto_hide(on);
+            return;
+        }
         let f = match o {
             BarOpt::BatteryPercent => &mut self.battery_pct,
             BarOpt::AiUsage => &mut self.ai,
             BarOpt::TrayIcons => &mut self.tray,
+            BarOpt::AutoHideMenuBar => unreachable!(),
         };
         if *f == on {
             return;
@@ -843,6 +1360,8 @@ impl MenuBar {
 
     /// The extra under this item has closed (or opened): keep its button lit while it is up.
     pub fn set_open_extra(&mut self, e: Option<Extra>) {
+        let was_pinned = self.flyout_pinned;
+        self.flyout_pinned = e.is_some_and(|ex| !ex.centred());
         let want = e.and_then(|e| {
             self.slots.iter().position(|s| {
                 matches!((s.item, e), (Item::Chevron, Extra::Tray) | (Item::Ai, Extra::Ai) | (Item::Battery, Extra::Battery) | (Item::Net, Extra::Wifi) | (Item::Cc, Extra::ControlCenter) | (Item::Clock, Extra::Calendar) | (Item::Apps, Extra::Launchpad) | (Item::Search, Extra::Spotlight))
@@ -852,6 +1371,10 @@ impl MenuBar {
             self.open = want;
             self.dirty = true;
             self.render();
+        }
+        if was_pinned && !self.flyout_pinned && self.auto_hide && self.app_active && !self.concealed {
+            self.last_near = Instant::now();
+            self.wake();
         }
     }
 
@@ -903,6 +1426,8 @@ impl MenuBar {
     // -------------------------------------------------------------- menus
 
     fn show_menu(&mut self, mut i: usize) -> Option<BarAct> {
+        self.bar_pinned = true;
+        self.slide = 0.0;
         loop {
             let (entries, acts) = self.menu_entries(self.slots[i].item);
             self.open = Some(i);
@@ -918,15 +1443,22 @@ impl MenuBar {
                         i = next;
                         continue;
                     }
+                    self.bar_pinned = false;
                     self.render();
                     return self.click(next);
                 }
             }
+            self.bar_pinned = false;
+            self.last_near = Instant::now();
             self.render();
-            return match result {
+            let act = match result {
                 menu::MenuResult::Chosen(row) => self.run(acts.into_iter().nth(row)?),
                 _ => None,
             };
+            if self.auto_hide && self.app_active && !self.is_pinned() && !self.concealed {
+                self.wake();
+            }
+            return act;
         }
     }
 
@@ -1012,6 +1544,7 @@ impl MenuBar {
             (Entry::item("Show Tray Icons").checked(self.tray), Do::Opt(BarOpt::TrayIcons)),
             (Entry::Sep, Do::None),
             (Entry::item("Automatically Hide Dock").checked(self.auto_hide_dock), Do::AutoHide),
+            (Entry::item("Hide Menu Bar in Apps").checked(self.auto_hide), Do::Opt(BarOpt::AutoHideMenuBar)),
             (Entry::item("Open MacDock at Login").checked(at_login()), Do::Login),
             (Entry::item("MacDock Settings…"), Do::Settings),
             (Entry::item("Quit MacDock"), Do::Quit),
@@ -1084,10 +1617,16 @@ impl MenuBar {
             },
             Do::AutoHide => return Some(BarAct::ToggleAutoHide),
             Do::Opt(o) => {
+                if o == BarOpt::AutoHideMenuBar {
+                    let on = !self.auto_hide;
+                    self.set_auto_hide(on);
+                    return Some(BarAct::Option(o, on));
+                }
                 let f = match o {
                     BarOpt::BatteryPercent => &mut self.battery_pct,
                     BarOpt::AiUsage => &mut self.ai,
                     BarOpt::TrayIcons => &mut self.tray,
+                    BarOpt::AutoHideMenuBar => unreachable!(),
                 };
                 *f = !*f;
                 let on = *f;
@@ -1253,9 +1792,14 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
     }
 
     pub fn render(&mut self) {
-        if !self.dirty || self.hidden {
+        if !self.dirty || self.hidden || self.concealed {
             return;
         }
+        self.render_surface();
+        self.present_slide();
+    }
+
+    fn render_surface(&mut self) {
         self.dirty = false;
         self.layout();
         let (w, h) = (self.px(self.screen_w).max(1) as u32, self.px(H).max(1) as u32);
@@ -1263,9 +1807,20 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             self.surface = Surface::new(w, h);
         }
         let dpi = self.dpi as f32;
+        // Over an active app while auto-hiding, paint a theme-aware solid strip with a crisp bottom hairline
+        // so items stay readable over any app title bar or browser tabs.
+        let app_overlay = self.auto_hide && self.app_active && !self.over_app;
         // the content colour: white over the wallpaper, or the opposite of the solid colour once it is mostly solid;
         // always white on the dark strip over a full-screen app
-        let text_dark = !self.over_app && if self.solid_mix >= 0.5 { !self.solid_dark } else { self.dark_text };
+        let text_dark = if self.over_app {
+            false
+        } else if app_overlay {
+            !self.solid_dark
+        } else if self.solid_mix >= 0.5 {
+            !self.solid_dark
+        } else {
+            self.dark_text
+        };
         let mut pm = Pixmap::new(w, h).unwrap();
         // macOS 26: no bar at all, the content sits on the wallpaper. The bar's own pixels stay at alpha 1 so
         // the whole strip still takes clicks; hover / open highlights go on that layer, under the content.
@@ -1273,6 +1828,16 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             // over a full-screen app: a dark strip of its own, so the content reads whatever the app shows under it
             // (it takes the place of the solid bar: poll_covered leaves that off there)
             pm.fill(Color::from_rgba8(0x1E, 0x1C, 0x1C, 0xEB));
+        } else if app_overlay {
+            // Solid opaque bar so apps sit cleanly beneath it with zero bleed-through
+            let v = if self.solid_dark { 30 } else { 246 };
+            pm.fill(Color::from_rgba8(v, v, v, 0xFF));
+            let sep = if self.solid_dark { Color::from_rgba8(255, 255, 255, 0x1A) } else { Color::from_rgba8(0, 0, 0, 0x18) };
+            if let Some(r) = Rect::from_xywh(0.0, (h as f32 - 1.0).max(0.0), w as f32, 1.0) {
+                let mut p = Paint::default();
+                p.set_color(sep);
+                pm.fill_rect(r, &p, Transform::identity(), None);
+            }
         } else {
             pm.fill(Color::from_rgba8(0, 0, 0, 1));
             if self.solid_mix > 0.0 {
@@ -1369,7 +1934,6 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             // replace, not blend: the surface still holds the last frame
             let copy = PixmapPaint { blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
             sf.pixmap().draw_pixmap(0, 0, pm.as_ref(), &copy, Transform::identity(), None);
-            sf.present(self.hwnd, 0, 0);
         }
     }
 
@@ -1421,6 +1985,140 @@ enum Do {
 
 fn split(v: Vec<(Entry, Do)>) -> (Vec<Entry>, Vec<Do>) {
     v.into_iter().unzip()
+}
+
+// ------------------------------------------------------------------ auto-hide helpers
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ForegroundKind {
+    Desktop,
+    App,
+    Ignore,
+}
+
+fn approach(cur: f64, target: f64, k: f64) -> f64 {
+    let next = cur + (target - cur) * k;
+    if (target - next).abs() < 0.002 { target } else { next }
+}
+
+/// Pure foreground classification: Desktop shows the menu bar, App hides it when MenuBarAutoHide is on,
+/// and Ignore preserves the current state for our own windows or transient shell overlays.
+fn classify_foreground(
+    class: &str,
+    ex_style: isize,
+    exe_name: Option<&str>,
+    is_own_pid: bool,
+    visible: bool,
+    iconic: bool,
+    cloaked: bool,
+) -> ForegroundKind {
+    if is_own_pid {
+        return ForegroundKind::Ignore;
+    }
+    if !visible || iconic || cloaked {
+        return ForegroundKind::Desktop;
+    }
+    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return ForegroundKind::Desktop;
+    }
+    let tool = ex_style & WS_EX_TOOLWINDOW.0 as isize != 0;
+    let app_win = ex_style & WS_EX_APPWINDOW.0 as isize != 0;
+    if tool && !app_win {
+        return ForegroundKind::Ignore;
+    }
+    const SHELL_POPUPS: [&str; 3] = ["StartMenuExperienceHost.exe", "SearchHost.exe", "ShellExperienceHost.exe"];
+    if exe_name.is_some_and(|n| SHELL_POPUPS.iter().any(|p| shell::eq_ic(p, n))) {
+        return ForegroundKind::Ignore;
+    }
+    ForegroundKind::App
+}
+
+fn foreground_kind(h: HWND) -> ForegroundKind {
+    if h.0.is_null() {
+        return ForegroundKind::Desktop;
+    }
+    let pid = shell::window_pid(h);
+    if pid == std::process::id() {
+        return ForegroundKind::Ignore;
+    }
+    unsafe {
+        let visible = IsWindowVisible(h).as_bool();
+        let iconic = IsIconic(h).as_bool();
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(h, &mut cls) as usize;
+        let class = String::from_utf16_lossy(&cls[..n]);
+        let exe = if matches!(class.as_str(), "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow") {
+            shell::exe_name(pid)
+        } else {
+            None
+        };
+        classify_foreground(&class, ex, exe.as_deref(), false, visible, iconic, cloaked != 0)
+    }
+}
+
+fn should_show_bar(
+    auto_hide: bool,
+    app_active: bool,
+    pinned: bool,
+    hovering: bool,
+    at_top_edge: bool,
+    linger_ms: f64,
+    hide_delay_ms: f64,
+) -> bool {
+    if !auto_hide || !app_active || pinned || hovering || at_top_edge {
+        return true;
+    }
+    linger_ms < hide_delay_ms
+}
+
+fn want_menu_bar_appbar(hidden: bool, over_app: bool, auto_hide: bool, revealed_over_app: bool) -> bool {
+    if hidden || over_app {
+        return false;
+    }
+    if !auto_hide {
+        return true;
+    }
+    revealed_over_app
+}
+
+/// Shift a non-maximized window whose visible top (`ext.top`) overlaps `bar_bottom` down to sit cleanly
+/// below the menu bar, clamping its bottom to `work_bottom` so it never slides behind the dock.
+fn compute_push_rect(win: RECT, ext: RECT, bar_bottom: i32, work_bottom: i32) -> Option<RECT> {
+    if ext.top >= bar_bottom {
+        return None;
+    }
+    let dy = bar_bottom - ext.top;
+    let top = win.top + dy;
+    let height = (win.bottom - win.top).max(1);
+    let max_h = (work_bottom - top).max(120);
+    let bottom = top + height.min(max_h);
+    Some(RECT { left: win.left, top, right: win.right, bottom })
+}
+
+fn rect_matches_placed(cur: RECT, placed: RECT) -> bool {
+    (cur.left - placed.left).abs() <= 2
+        && (cur.top - placed.top).abs() <= 2
+        && (cur.right - placed.right).abs() <= 2
+        && (cur.bottom - placed.bottom).abs() <= 2
+}
+
+/// Crop `(src_y, visible_h, alpha)` for presenting the sliding menu bar clipped strictly at `y = 0`
+/// so it never bleeds upward onto a secondary monitor positioned above the primary display.
+fn slide_crop(slide: f64, h: u32) -> Option<(i32, i32, u8)> {
+    let s = slide.clamp(0.0, 1.0);
+    if h == 0 || s >= 1.0 {
+        return None;
+    }
+    if s <= 0.001 {
+        return Some((0, h as i32, 255));
+    }
+    let crop = ((s * h as f64).floor() as i32).clamp(0, h as i32 - 1);
+    let vis = h as i32 - crop;
+    let alpha = ((1.0 - s * 0.25).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some((crop, vis, alpha))
 }
 
 // ------------------------------------------------------------------ glyphs (pixels)
@@ -1692,5 +2390,104 @@ mod net_icon_tests {
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let path = format!(r"{}/target/net_icons.png", env!("CARGO_MANIFEST_DIR"));
         assert!(crate::gfx::save_png(&path, w, h, pm.data()));
+    }
+}
+
+#[cfg(test)]
+mod auto_hide_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_desktop_apps_and_overlays() {
+        assert_eq!(classify_foreground("Progman", 0, None, false, true, false, false), ForegroundKind::Desktop);
+        assert_eq!(classify_foreground("WorkerW", 0, None, false, true, false, false), ForegroundKind::Desktop);
+        assert_eq!(classify_foreground("Shell_TrayWnd", 0, None, false, true, false, false), ForegroundKind::Desktop);
+        // Real File Explorer window (CabinetWClass) counts as an app, unlike the desktop
+        assert_eq!(classify_foreground("CabinetWClass", 0, None, false, true, false, false), ForegroundKind::App);
+        assert_eq!(classify_foreground("CASCADIA_HOSTING_WINDOW_CLASS", 0, None, false, true, false, false), ForegroundKind::App);
+        assert_eq!(classify_foreground("Chrome_WidgetWin_1", 0, None, false, true, false, false), ForegroundKind::App);
+        // Minimized, hidden or cloaked windows do not keep the bar hidden
+        assert_eq!(classify_foreground("Chrome_WidgetWin_1", 0, None, false, true, true, false), ForegroundKind::Desktop);
+        assert_eq!(classify_foreground("Chrome_WidgetWin_1", 0, None, false, false, false, false), ForegroundKind::Desktop);
+        assert_eq!(classify_foreground("Chrome_WidgetWin_1", 0, None, false, true, false, true), ForegroundKind::Desktop);
+        // Own windows, tool windows and Start/Search popups keep the previous state
+        assert_eq!(classify_foreground("MacDockFlyout", 0, None, true, true, false, false), ForegroundKind::Ignore);
+        assert_eq!(classify_foreground("Snip", WS_EX_TOOLWINDOW.0 as isize, None, false, true, false, false), ForegroundKind::Ignore);
+        assert_eq!(classify_foreground("Windows.UI.Core.CoreWindow", 0, Some("StartMenuExperienceHost.exe"), false, true, false, false), ForegroundKind::Ignore);
+        // A tool window explicitly marked WS_EX_APPWINDOW still counts as an app
+        assert_eq!(
+            classify_foreground("App", (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW).0 as isize, None, false, true, false, false),
+            ForegroundKind::App
+        );
+    }
+
+    #[test]
+    fn show_hide_decision_matches_state() {
+        assert!(should_show_bar(false, true, false, false, false, 1000.0, 350.0));
+        assert!(should_show_bar(true, false, false, false, false, 1000.0, 350.0));
+        assert!(!should_show_bar(true, true, false, false, false, 1000.0, 350.0));
+        assert!(should_show_bar(true, true, true, false, false, 1000.0, 350.0));
+        assert!(should_show_bar(true, true, false, true, false, 1000.0, 350.0));
+        assert!(should_show_bar(true, true, false, false, true, 1000.0, 350.0));
+        assert!(should_show_bar(true, true, false, false, false, 120.0, 350.0));
+        assert!(!should_show_bar(true, true, false, false, false, 350.0, 350.0));
+    }
+
+    #[test]
+    fn slide_crop_clips_cleanly_inside_surface() {
+        assert_eq!(slide_crop(0.0, 38), Some((0, 38, 255)));
+        assert_eq!(slide_crop(1.0, 38), None);
+        assert_eq!(slide_crop(0.5, 38), Some((19, 19, 223)));
+        assert_eq!(slide_crop(0.5, 0), None);
+        let (crop, vis, alpha) = slide_crop(0.95, 38).unwrap();
+        assert!(crop >= 0 && vis > 0 && crop + vis == 38 && alpha > 0);
+    }
+
+    #[test]
+    fn want_appbar_only_when_needed() {
+        assert!(want_menu_bar_appbar(false, false, false, false));
+        assert!(!want_menu_bar_appbar(true, false, false, false));
+        assert!(!want_menu_bar_appbar(false, true, false, false));
+        // Auto-hide: no AppBar on desktop or while concealed; reserved only while revealed over an app
+        assert!(!want_menu_bar_appbar(false, false, true, false));
+        assert!(want_menu_bar_appbar(false, false, true, true));
+        assert!(!want_menu_bar_appbar(false, true, true, true));
+        assert!(!want_menu_bar_appbar(true, false, true, true));
+    }
+
+    #[test]
+    fn compute_push_rect_shifts_overlapping_and_clamps_bottom() {
+        let win = RECT { left: 100, top: 0, right: 900, bottom: 600 };
+        let ext = RECT { left: 107, top: 0, right: 893, bottom: 593 };
+        // Already below bar: untouched
+        let below = RECT { left: 100, top: 40, right: 900, bottom: 600 };
+        assert_eq!(compute_push_rect(below, below, 38, 1400), None);
+        // Overlapping top edge with plenty of room below: pure shift by +38
+        assert_eq!(
+            compute_push_rect(win, ext, 38, 1400),
+            Some(RECT { left: 100, top: 38, right: 900, bottom: 638 })
+        );
+        // Full-height snapped window (0..1400): shifted to 38 and clamped so bottom stays at 1400
+        let tall = RECT { left: 0, top: 0, right: 1280, bottom: 1400 };
+        assert_eq!(
+            compute_push_rect(tall, tall, 38, 1400),
+            Some(RECT { left: 0, top: 38, right: 1280, bottom: 1400 })
+        );
+        // Invisible top border of 2 px above extended frame: still aligns visible edge cleanly to bar_bottom
+        let bordered_win = RECT { left: 0, top: -2, right: 800, bottom: 500 };
+        let bordered_ext = RECT { left: 7, top: 0, right: 793, bottom: 493 };
+        assert_eq!(
+            compute_push_rect(bordered_win, bordered_ext, 38, 1400),
+            Some(RECT { left: 0, top: 36, right: 800, bottom: 538 })
+        );
+    }
+
+    #[test]
+    fn rect_matches_placed_allows_small_rounding_and_detects_user_move() {
+        let placed = RECT { left: 100, top: 38, right: 900, bottom: 638 };
+        assert!(rect_matches_placed(placed, placed));
+        assert!(rect_matches_placed(RECT { left: 101, top: 39, right: 900, bottom: 637 }, placed));
+        assert!(!rect_matches_placed(RECT { left: 150, top: 38, right: 950, bottom: 638 }, placed));
+        assert!(!rect_matches_placed(RECT { left: 100, top: 80, right: 900, bottom: 680 }, placed));
     }
 }
