@@ -35,14 +35,36 @@ type Finalize = unsafe extern "C" fn(*mut c_void) -> c_int;
 type ColText = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
 type ColI64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
 
+/// Size and write time of the database and its write-ahead log: unchanged means no toast came or went.
+type DbSig = [(u64, Option<std::time::SystemTime>); 2];
+
+fn db_sig(db_path: &str) -> Option<DbSig> {
+    let at = |p: &str| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+    Some([at(db_path)?, at(&format!("{db_path}-wal")).unwrap_or((0, None))])
+}
+
+/// The last answer and the files it was read from: every dock asks every 3 s, the database rarely changes.
+static LAST: std::sync::Mutex<Option<(DbSig, Vec<(String, i64)>)>> = std::sync::Mutex::new(None);
+
 /// App id (AUMID) and arrival time (FILETIME UTC) of every toast in the Action Center.
 /// winsqlite3.dll ships with Windows; loaded at run time so the build needs no import library.
 pub fn toasts() -> Vec<(String, i64)> {
-    let mut list = Vec::new();
     let db_path = format!("{}\\Microsoft\\Windows\\Notifications\\wpndatabase.db", std::env::var("LOCALAPPDATA").unwrap_or_default());
-    if !std::path::Path::new(&db_path).exists() {
-        return list;
+    let Some(sig) = db_sig(&db_path) else { return Vec::new() };
+    if let Some((s, l)) = LAST.lock().ok().as_deref().and_then(|g| g.as_ref()) {
+        if *s == sig {
+            return l.clone();
+        }
     }
+    let list = read_toasts(&db_path);
+    if let Ok(mut g) = LAST.lock() {
+        *g = Some((sig, list.clone()));
+    }
+    list
+}
+
+fn read_toasts(db_path: &str) -> Vec<(String, i64)> {
+    let mut list = Vec::new();
     unsafe {
         let Ok(lib) = LoadLibraryW(w!("winsqlite3.dll")) else { return list };
         macro_rules! f {
