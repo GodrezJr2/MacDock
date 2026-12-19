@@ -40,6 +40,8 @@ impl Display {
 
     pub fn right_strip(self, width: i32) -> RECT { RECT { left: self.rect.right - width, ..self.rect } }
 
+    pub fn top_strip(self, height: i32) -> RECT { RECT { bottom: self.rect.top + height, ..self.rect } }
+
     pub fn at_bottom(self, p: POINT) -> bool {
         let r = self.bottom_strip(2);
         p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
@@ -52,6 +54,11 @@ impl Display {
 
     pub fn at_right(self, p: POINT) -> bool {
         let r = self.right_strip(2);
+        p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    }
+
+    pub fn at_top(self, p: POINT) -> bool {
+        let r = self.top_strip(2);
         p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
     }
 }
@@ -113,6 +120,7 @@ mod tests {
         assert_eq!(d.bottom_strip(90).top, -90);
         assert_eq!(d.left_strip(40), RECT { left: -1920, top: -1080, right: -1880, bottom: 0 });
         assert_eq!(d.right_strip(40), RECT { left: -40, top: -1080, right: 0, bottom: 0 });
+        assert_eq!(d.top_strip(30).bottom, -1050);
         assert!(d.at_bottom(POINT { x: -1920, y: -2 }));
         assert!(!d.at_bottom(POINT { x: 0, y: -1 }));
         assert!(!d.at_bottom(POINT { x: -1, y: 0 }));
@@ -120,6 +128,10 @@ mod tests {
         assert!(!d.at_left(POINT { x: -1800, y: -500 }));
         assert!(d.at_right(POINT { x: -1, y: -500 }));
         assert!(!d.at_right(POINT { x: -100, y: -500 }));
+        assert!(d.at_top(POINT { x: -1920, y: -1080 }));
+        assert!(d.at_top(POINT { x: -1, y: -1079 }));
+        assert!(!d.at_top(POINT { x: -1, y: -1078 }));
+        assert!(!d.at_top(POINT { x: 0, y: -1080 }));
     }
 
     fn mon(primary: bool, left: i32, top: i32, right: i32, bottom: i32) -> Display {

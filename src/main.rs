@@ -147,15 +147,25 @@ struct App {
     explorer_pid: Option<u32>,
     /// menu bar, widgets, Alt+Tab, Claude login as this process started them (changing them needs a restart)
     started: [bool; 4],
+    snow_paused: bool,
 }
 
 impl App {
     fn awake(&self) -> bool {
         self.dock.awake
             || self.secondary.iter().any(|d| d.awake)
+            || self.bar.as_ref().is_some_and(|b| b.awake())
             || self.genie.as_ref().is_some_and(|g| g.busy())
             || self.fly.as_ref().is_some_and(|f| f.animating())
             || self.win.as_ref().is_some_and(|f| f.animating())
+    }
+
+    fn sync_snow(&mut self) {
+        let paused = self.fullscreen || self.bar.as_ref().is_some_and(|b| b.is_concealed());
+        if paused != self.snow_paused {
+            self.snow_paused = paused;
+            snow::pause(paused);
+        }
     }
 
     /// The dock icon a window belongs to, in screen pixels.
@@ -229,7 +239,6 @@ impl App {
             if let Some(g) = self.genie.as_mut() {
                 g.pause(on); // game mode: nothing of ours in the input path
             }
-            snow::pause(on);
             widgets::pause(on);
             if !on {
                 taskbar::keep_hidden(); // Explorer re-shows it as the fullscreen app leaves
@@ -249,7 +258,7 @@ impl App {
         }
         if let Some(b) = self.bar.as_mut() {
             b.set_over_app(on && !bar_away);
-            if on && !bar_away {
+            if on && !bar_away && !b.is_concealed() {
                 // a full-screen window can be topmost itself (a player kept on top): the bar goes above it
                 unsafe {
                     let _ = SetWindowPos(b.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -257,9 +266,12 @@ impl App {
             }
         }
         // the same refresh asks whether a maximized window sits under the bar (its solid mode, if on)
+        // and whether a user app is still focused (auto-hide returns the bar when the desktop is empty)
         if let Some(b) = self.bar.as_mut() {
+            b.poll_app_active();
             b.poll_covered();
         }
+        self.sync_snow();
     }
 
     fn close_flyout(&mut self) {
@@ -391,7 +403,11 @@ impl App {
                 return true;
             }
             Change::ResetAnimations => {
-                self.dock.update_config(fly_settings::reset_animations);
+                let c = self.dock.update_config(fly_settings::reset_animations);
+                if let Some(b) = self.bar.as_mut() {
+                    b.set_reduce_motion(c.reduce_motion);
+                    b.set_hide_timing(c.hide_delay_ms, c.hide_speed);
+                }
             }
             Change::ResetAll => {
                 // one change at a time, so each gets the same follow-up as when it is set by hand
@@ -447,6 +463,14 @@ impl App {
                     }
                     Key::MenuBarSolid => {
                         if let Some(b) = self.bar.as_mut() { b.set_solid_option(c.menu_bar_solid); }
+                    }
+                    Key::MenuBarAutoHide => {
+                        if let Some(b) = self.bar.as_mut() { b.set_auto_hide(c.menu_bar_auto_hide); }
+                        widgets::reload();
+                        self.sync_snow();
+                    }
+                    Key::HideDelay | Key::HideSpeed => {
+                        if let Some(b) = self.bar.as_mut() { b.set_hide_timing(c.hide_delay_ms, c.hide_speed); }
                     }
                     Key::ReduceMotion => {
                         if let Some(b) = self.bar.as_mut() { b.set_reduce_motion(c.reduce_motion); }
@@ -572,11 +596,13 @@ impl App {
                 // asks too, but only every 3 s while the dock is away
                 self.update_fullscreen();
                 for d in &mut self.secondary { d.on_foreground(HWND(h as *mut _)); }
-                self.keep_over_desktop(HWND(h as *mut _));
                 self.dock.on_foreground(HWND(h as *mut _));
                 if let Some(b) = self.bar.as_mut() {
                     b.on_foreground(HWND(h as *mut _));
+                    b.poll_app_active();
                 }
+                self.keep_over_desktop(HWND(h as *mut _));
+                self.sync_snow();
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
                 }
@@ -595,7 +621,9 @@ impl App {
             Ev::Bar(be) => {
                 let Some(b) = self.bar.as_mut() else { return true };
                 b.auto_hide_dock = self.dock.auto_hide();
-                match b.handle(be) {
+                let act = b.handle(be);
+                self.sync_snow();
+                match act {
                     Some(menubar::BarAct::Quit) => return false,
                     Some(menubar::BarAct::Restart) => {
                         restart();
@@ -611,9 +639,14 @@ impl App {
                             menubar::BarOpt::BatteryPercent => c.battery_percent = on,
                             menubar::BarOpt::AiUsage => c.ai_usage = on,
                             menubar::BarOpt::TrayIcons => c.tray_icons = on,
+                            menubar::BarOpt::AutoHideMenuBar => c.menu_bar_auto_hide = on,
                         });
                         if o == menubar::BarOpt::AiUsage && on {
                             ai_usage::start(c.claude_limit_5h, c.claude_usage_oauth, || {});
+                        }
+                        if o == menubar::BarOpt::AutoHideMenuBar {
+                            widgets::reload();
+                            self.sync_snow();
                         }
                     }
                     Some(menubar::BarAct::Flyout(kind, _, r)) => self.toggle_flyout(kind, r),
@@ -685,7 +718,7 @@ mod monitor_tests {
         cfg.hide_taskbar = false;
         cfg.badges = false;
         let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(),
-            genie: None, bar: None, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: None, started: [false; 4] };
+            genie: None, bar: None, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: None, started: [false; 4], snow_paused: false };
         app.reconcile_displays();
         assert_eq!(app.secondary.len(), displays.len());
         let first = app.secondary[0].hwnd;
@@ -913,6 +946,8 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
         let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
         b.set_solid_option(cfg.menu_bar_solid);
         b.set_reduce_motion(cfg.reduce_motion);
+        b.set_hide_timing(cfg.hide_delay_ms, cfg.hide_speed);
+        b.set_auto_hide(cfg.menu_bar_auto_hide);
         b
     });
     if cfg.menu_bar && cfg.ai_usage {
@@ -921,7 +956,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     let want_widgets = cfg.desktop_widgets;
     let want_switcher = cfg.app_switcher;
     let started = [cfg.menu_bar, want_widgets, want_switcher, cfg.claude_usage_oauth];
-    let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(), genie, bar, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: taskbar::explorer_pid(), started };
+    let mut app = App { dock: Dock::new(hwnd, cfg, display::Display::primary()), secondary: Vec::new(), genie, bar, fly: None, win: None, win_widgets: false, fullscreen: false, fs_window: None, bar_away: false, explorer_pid: taskbar::explorer_pid(), started, snow_paused: false };
     app.apply_genie_timing();
     if app.dock.config().launchpad_style == "classic" {
         flyout::warm_backdrop(); // only the full-screen Launchpad draws over it (~8 MB at 1080p)
@@ -942,6 +977,7 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     picker::start();
     winkey::set(app.dock.config().win_spotlight);
     snow::set(app.dock.config().snowing());
+    app.sync_snow();
     update::cleanup();
     if app.dock.config().update_check {
         update::start(); // the menu's "Check for Updates" still works when this is off
@@ -1005,6 +1041,12 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
                     app.dock.frame();
                 }
                 for d in &mut app.secondary { if d.awake { d.frame(); } }
+                if let Some(b) = app.bar.as_mut() {
+                    if b.awake() {
+                        b.frame();
+                    }
+                }
+                app.sync_snow();
                 // an opening or moving flyout steps with the screen too
                 for f in [app.fly.as_mut(), app.win.as_mut()].into_iter().flatten() {
                     if f.animating() {
