@@ -147,12 +147,11 @@ fn close_all_asks(windows: usize) -> bool {
     windows >= CONFIRM_CLOSE_ALL
 }
 
-/// "Close all 4 windows of Chrome?", OK / Cancel. Each window still gets a plain WM_CLOSE after an OK, so an app
-/// with unsaved work asks about it as usual.
-fn confirm_close_all(owner: HWND, app: &str, windows: usize) -> bool {
+/// "Close all 4 windows of Chrome?", Cancel / Close All. Each window still gets a plain WM_CLOSE after a confirm,
+/// so an app with unsaved work asks about it as usual.
+fn confirm_close_all(owner: HWND, app: &str, windows: usize, dpi: f64) -> bool {
     let q = crate::i18n::t("Close all {n} windows of {app}?").replace("{n}", &windows.to_string()).replace("{app}", app);
-    let q = shell::wide(&q);
-    unsafe { MessageBoxW(owner, PCWSTR(q.as_ptr()), w!("MacDock"), MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST) == IDOK }
+    crate::alert::ask(owner, dpi, &q, "", crate::i18n::t("Cancel"), crate::i18n::t("Close All"))
 }
 
 /// An app's windows are up above its icon: the picker's previews, or the fan of cards.
@@ -2105,7 +2104,7 @@ impl Dock {
             }
             Do::CloseAll => {
                 let wins: Vec<HWND> = self.items[i].wins.iter().map(|w| w.hwnd).collect();
-                if close_all_asks(wins.len()) && !confirm_close_all(self.hwnd, &self.items[i].name, wins.len()) {
+                if close_all_asks(wins.len()) && !confirm_close_all(self.hwnd, &self.items[i].name, wins.len(), self.dpi) {
                     return None;
                 }
                 for h in wins {
