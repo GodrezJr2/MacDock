@@ -281,20 +281,6 @@ pub fn key(vks: &[u8]) {
     }
 }
 
-fn confirm(owner: HWND, q: &str) -> bool {
-    let t = shell::wide(q);
-    unsafe {
-        MessageBoxW(owner, windows::core::PCWSTR(t.as_ptr()), w!("MacDock"), MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST) == IDOK
-    }
-}
-
-fn inform(owner: HWND, msg: &str) {
-    let t = shell::wide(msg);
-    unsafe {
-        MessageBoxW(owner, windows::core::PCWSTR(t.as_ptr()), w!("MacDock"), MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
-    }
-}
-
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 /// Where Task Manager's Startup apps page (and Settings > Apps > Startup) records an entry it turned off.
@@ -1112,8 +1098,8 @@ impl MenuBar {
                         self.update = true;
                         return self.offer_update(&v, &url);
                     }
-                    Ok(None) => inform(self.hwnd, &crate::i18n::fmt!("MacDock {cur} is the latest version.", "MacDock {cur} 已是最新版本。")),
-                    Err(e) => inform(self.hwnd, &crate::i18n::fmt!("Could not check for updates: {e}.", "检查更新失败：{e}。")),
+                    Ok(None) => crate::alert::inform(self.hwnd, self.dpi, &crate::i18n::fill("MacDock {} is the latest version.", cur), false),
+                    Err(e) => crate::alert::inform(self.hwnd, self.dpi, &crate::i18n::fill("Could not check for updates: {}.", &e.to_string()), true),
                 }
                 self.update = crate::update::available().is_some();
                 self.dirty = true;
@@ -1127,24 +1113,23 @@ impl MenuBar {
     /// "Install and restart" (the exe is swapped in place, see update::install), or the release page.
     fn offer_update(&mut self, v: &str, url: &str) -> Option<BarAct> {
         let cur = crate::update::CURRENT;
-        let q = crate::i18n::fmt!("MacDock {v} is available (you have {cur}).
-
-Install it now? MacDock downloads it, checks it and restarts.
-
-Yes: install and restart
-No: open the release page", "发现新版本 MacDock {v}，当前版本为 {cur}。
-
-是否立即安装？MacDock 将下载并校验更新，然后重新启动。
-
-是：安装并重启
-否：打开发布页面");
-        let t = shell::wide(&q);
-        let answer = unsafe { MessageBoxW(self.hwnd, windows::core::PCWSTR(t.as_ptr()), w!("MacDock"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST) };
-        if answer == IDNO {
-            shell::launch(url);
-        }
-        if answer != IDYES {
-            return None;
+        let title = crate::i18n::fill("MacDock {} is available", v);
+        let body = crate::i18n::fill("You have {}. Install it now? MacDock downloads it, checks it and restarts.", cur);
+        match crate::alert::choose(
+            self.hwnd,
+            self.dpi,
+            &title,
+            &body,
+            crate::i18n::t("Cancel"),
+            crate::i18n::t("Release Page"),
+            crate::i18n::t("Install and Restart"),
+        ) {
+            crate::alert::Answer::Alternate => {
+                shell::launch(url);
+                return None;
+            }
+            crate::alert::Answer::Confirm => {}
+            crate::alert::Answer::Cancel => return None,
         }
         // the download takes seconds: a worker does it and posts WM_UPDATE_DONE back, so the bar and dock keep going
         let (h, v, url) = (self.hwnd.0 as isize, v.to_string(), url.to_string());
@@ -1165,11 +1150,9 @@ No: open the release page", "发现新版本 MacDock {v}，当前版本为 {cur}
         match crate::update::take_install()? {
             Ok(_) => Some(BarAct::Restart),
             Err((v, url, e)) => {
-                if confirm(self.hwnd, &crate::i18n::fmt!("Could not install MacDock {v}: {e}.
-
-Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
-
-是否打开发布页面手动更新？")) {
+                let title = crate::i18n::fill("Could not install MacDock {}", &v);
+                let body = format!("{e}. {}", crate::i18n::t("Open the release page to update by hand?"));
+                if crate::alert::ask(self.hwnd, self.dpi, &title, &body, crate::i18n::t("Cancel"), crate::i18n::t("Open Release Page")) {
                     shell::launch(&url);
                 }
                 None

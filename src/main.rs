@@ -885,24 +885,20 @@ fn main() {
     let cfg = Config::load();
     i18n::set(&cfg.language);
     gfx::set_interface_font(&cfg.interface_font);
-    if low_integrity() {
-        // Explorer refuses AppBars from a low-integrity process and %APPDATA% is read-only to it: this happens
-        // when the exe sits in a folder with a Low Mandatory Label (e.g. a sandboxed build folder)
-        unsafe {
-            MessageBoxW(
-                None,
-                windows::core::PCWSTR(shell::wide(i18n::t("MacDock is running at low integrity, so it cannot reserve screen space or save settings.
-
-Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDock) and start it from there.")).as_ptr()),
-                w!("MacDock"),
-                MB_OK | MB_ICONWARNING,
-            );
-        }
-    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = windows::Win32::System::Ole::OleInitialize(None); // drag and drop onto the dock
+    }
+    if low_integrity() {
+        // Explorer refuses AppBars from a low-integrity process and %APPDATA% is read-only to it: this happens
+        // when the exe sits in a folder with a Low Mandatory Label (e.g. a sandboxed build folder)
+        alert::inform(
+            windows::Win32::Foundation::HWND::default(),
+            0.0,
+            i18n::t("MacDock is running at low integrity, so it cannot reserve screen space or save settings.\n\nCopy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDock) and start it from there."),
+            true,
+        );
     }
     if cfg.hide_taskbar {
         taskbar::hide();
