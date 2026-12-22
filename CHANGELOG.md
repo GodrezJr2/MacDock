@@ -8,6 +8,7 @@ Each release on GitHub uses its section from this file as its notes.
 
 ### Changed
 - Shut Down and Restart ask on a centered sheet: the power icon, the question, a 60-second countdown, Cancel, and the action button. If the countdown reaches zero, the computer shuts down or restarts.
+- Close All, the update prompts, and the low-integrity warning use that same sheet instead of a Windows message box.
 
 ## [0.8.5] - 2026-12-19
 
