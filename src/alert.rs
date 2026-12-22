@@ -1,13 +1,13 @@
-//! Shut Down and Restart confirmation: a centered sheet with the macOS alert layout and a 60-second countdown.
-//! The countdown keeps running if the pointer moves. Cancel or Esc leaves the computer on. The blue button,
-//! Return, or the timer reaching zero confirms.
+//! Centered alert sheet in the macOS layout. Shut Down and Restart add a 60-second countdown: the count keeps
+//! running if the pointer moves, Cancel or Esc leaves the computer on, and the blue button, Return, or zero
+//! confirms. Other prompts use the same sheet with one, two, or three buttons and no timer.
 
 use std::cell::RefCell;
 
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, PixmapPaint, Stroke, Transform};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN};
@@ -18,6 +18,7 @@ use crate::gfx::{self, Font, Surface};
 
 const MARGIN: f32 = 22.0;
 const CARD_W: f32 = 300.0;
+const CARD_MAX: f32 = 420.0;
 const RADIUS: f32 = 14.0;
 const PAD_X: f32 = 22.0;
 const PAD_TOP: f32 = 20.0;
@@ -40,10 +41,27 @@ pub enum Kind {
     Restart,
 }
 
+/// What the user chose. `Alternate` is the middle button on a three-button sheet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Hit {
+pub enum Answer {
     Cancel,
+    Alternate,
     Confirm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Power,
+    Question,
+    Info,
+    Warning,
+}
+
+#[derive(Clone)]
+struct Button {
+    label: String,
+    answer: Answer,
+    primary: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -60,23 +78,33 @@ impl Btn {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+struct Placed {
+    btn: Btn,
+    answer: Answer,
+    primary: bool,
+    label: String,
+}
+
+#[derive(Clone, Debug)]
 struct Layout {
+    card_w: f32,
     card_h: f32,
-    cancel: Btn,
-    confirm: Btn,
+    buttons: Vec<Placed>,
 }
 
 struct State {
-    kind: Kind,
+    mark: Mark,
+    countdown: Option<Kind>,
     left: u32,
-    hover: Option<Hit>,
-    pressed: Option<Hit>,
-    result: Option<bool>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    result: Option<Answer>,
     dirty: bool,
     dpi: f32,
     layout: Layout,
     title: Vec<String>,
+    body: String,
     body_lines: usize,
 }
 
@@ -126,14 +154,8 @@ fn countdown_text(kind: Kind, left: u32) -> String {
     crate::i18n::fill(key, &left.to_string())
 }
 
-fn hit_button(layout: &Layout, x: f32, y: f32) -> Option<Hit> {
-    if layout.confirm.contains(x, y) {
-        Some(Hit::Confirm)
-    } else if layout.cancel.contains(x, y) {
-        Some(Hit::Cancel)
-    } else {
-        None
-    }
+fn hit_button(layout: &Layout, x: f32, y: f32) -> Option<usize> {
+    layout.buttons.iter().position(|b| b.btn.contains(x, y))
 }
 
 fn button_width(label: &str, dpi: f32) -> f32 {
@@ -143,6 +165,24 @@ fn button_width(label: &str, dpi: f32) -> f32 {
 }
 
 fn wrap(s: &str, size: f32, weight: i32, max_w: f32, dpi: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, para) in s.split('\n').enumerate() {
+        if i > 0 && para.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        if para.is_empty() {
+            continue;
+        }
+        lines.extend(wrap_para(para, size, weight, max_w, dpi));
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn wrap_para(s: &str, size: f32, weight: i32, max_w: f32, dpi: f32) -> Vec<String> {
     let font = Font { face: gfx::ui_face(), px: (size * dpi).round() as i32, weight };
     let width = |t: &str| gfx::measure(t, font).0 as f32 / dpi;
     let mut lines = Vec::new();
@@ -181,45 +221,113 @@ fn line_h(size: f32, weight: i32, dpi: f32) -> f32 {
     gfx::measure("Ag", font).1 as f32 / dpi
 }
 
-fn layout_for(kind: Kind, dpi: f32) -> (Layout, Vec<String>, usize) {
-    let max_w = CARD_W - PAD_X * 2.0;
-    let title = wrap(crate::i18n::t(title_key(kind)), TITLE_PX, 600, max_w, dpi);
-    // Reserve the taller of the opening line and the last second, so the card does not jump as the number shrinks.
-    let body_lines = wrap(&countdown_text(kind, START_SECS), BODY_PX, 400, max_w, dpi)
-        .len()
-        .max(wrap(&countdown_text(kind, 1), BODY_PX, 400, max_w, dpi).len());
-    let title_h = line_h(TITLE_PX, 600, dpi);
-    let body_h = line_h(BODY_PX, 400, dpi);
-    let cancel_w = button_width(crate::i18n::t("Cancel"), dpi);
-    let confirm_w = button_width(crate::i18n::t(action_key(kind)), dpi);
-    let buttons_y = PAD_TOP + ICON + 14.0 + title.len() as f32 * title_h + 8.0 + body_lines as f32 * body_h + 18.0;
-    let card_h = buttons_y + BTN_H + PAD_BOTTOM;
-    let confirm_x = CARD_W - PAD_X - confirm_w;
-    let cancel_x = confirm_x - BTN_GAP - cancel_w;
-    let layout = Layout {
-        card_h,
-        cancel: Btn { x: cancel_x, y: buttons_y, w: cancel_w, h: BTN_H },
-        confirm: Btn { x: confirm_x, y: buttons_y, w: confirm_w, h: BTN_H },
-    };
-    (layout, title, body_lines)
+fn card_width(buttons: &[Button], dpi: f32) -> f32 {
+    let mut row = 0.0;
+    for (i, b) in buttons.iter().enumerate() {
+        if i > 0 {
+            row += BTN_GAP;
+        }
+        row += button_width(&b.label, dpi);
+    }
+    (row + PAD_X * 2.0).max(CARD_W).min(CARD_MAX)
 }
 
-/// Ask before shutting down or restarting. `true` means go ahead, including when the countdown reaches zero.
-pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
-    let dpi = if dpi >= 1.0 {
+fn layout_sheet(title: &str, body: &str, body_lines: Option<usize>, buttons: &[Button], dpi: f32) -> (Layout, Vec<String>, usize) {
+    let card_w = card_width(buttons, dpi);
+    let max_w = card_w - PAD_X * 2.0;
+    let title_lines = wrap(title, TITLE_PX, 600, max_w, dpi);
+    let body_lines = body_lines.unwrap_or_else(|| if body.is_empty() { 0 } else { wrap(body, BODY_PX, 400, max_w, dpi).len() });
+    let title_h = line_h(TITLE_PX, 600, dpi);
+    let body_h = line_h(BODY_PX, 400, dpi);
+    let body_gap = if body_lines == 0 { 0.0 } else { 8.0 + body_lines as f32 * body_h };
+    let buttons_y = PAD_TOP + ICON + 14.0 + title_lines.len() as f32 * title_h + body_gap + 18.0;
+    let card_h = buttons_y + BTN_H + PAD_BOTTOM;
+    let widths: Vec<f32> = buttons.iter().map(|b| button_width(&b.label, dpi)).collect();
+    let row: f32 = widths.iter().sum::<f32>() + BTN_GAP * (buttons.len().saturating_sub(1) as f32);
+    let mut x = card_w - PAD_X - row;
+    let mut placed = Vec::new();
+    for (b, w) in buttons.iter().zip(widths) {
+        placed.push(Placed {
+            btn: Btn { x, y: buttons_y, w, h: BTN_H },
+            answer: b.answer,
+            primary: b.primary,
+            label: b.label.clone(),
+        });
+        x += w + BTN_GAP;
+    }
+    (Layout { card_w, card_h, buttons: placed }, title_lines, body_lines)
+}
+
+fn scale(owner: HWND, dpi: f64) -> f32 {
+    if dpi >= 1.0 {
         dpi as f32
     } else {
         let d = unsafe { GetDpiForWindow(owner) };
         if d == 0 { 1.0 } else { d as f32 / 96.0 }
+    }
+}
+
+/// Ask before shutting down or restarting. `true` means go ahead, including when the countdown reaches zero.
+pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
+    let buttons = vec![
+        Button { label: crate::i18n::t("Cancel").to_string(), answer: Answer::Cancel, primary: false },
+        Button { label: crate::i18n::t(action_key(kind)).to_string(), answer: Answer::Confirm, primary: true },
+    ];
+    show(owner, dpi, Mark::Power, crate::i18n::t(title_key(kind)), "", Some(kind), buttons) == Answer::Confirm
+}
+
+/// Two buttons. `true` when the primary button is chosen. Esc and Cancel return false.
+pub fn ask(owner: HWND, dpi: f64, title: &str, body: &str, cancel: &str, confirm: &str) -> bool {
+    let buttons = vec![
+        Button { label: cancel.to_string(), answer: Answer::Cancel, primary: false },
+        Button { label: confirm.to_string(), answer: Answer::Confirm, primary: true },
+    ];
+    show(owner, dpi, Mark::Question, title, body, None, buttons) == Answer::Confirm
+}
+
+/// Three buttons, left to right: cancel, the middle choice, and the primary action.
+pub fn choose(owner: HWND, dpi: f64, title: &str, body: &str, cancel: &str, alternate: &str, confirm: &str) -> Answer {
+    let buttons = vec![
+        Button { label: cancel.to_string(), answer: Answer::Cancel, primary: false },
+        Button { label: alternate.to_string(), answer: Answer::Alternate, primary: false },
+        Button { label: confirm.to_string(), answer: Answer::Confirm, primary: true },
+    ];
+    show(owner, dpi, Mark::Question, title, body, None, buttons)
+}
+
+/// One OK button. A blank line in `message` splits the bold title from the rest.
+pub fn inform(owner: HWND, dpi: f64, message: &str, warning: bool) {
+    let (title, body) = match message.split_once("\n\n") {
+        Some((title, body)) => (title, body),
+        None => (message, ""),
     };
-    let (layout, title, body_lines) = layout_for(kind, dpi);
-    let wpx = ((CARD_W + MARGIN * 2.0) * dpi).ceil() as i32;
+    let buttons = vec![Button { label: crate::i18n::t("OK").to_string(), answer: Answer::Confirm, primary: true }];
+    let mark = if warning { Mark::Warning } else { Mark::Info };
+    let _ = show(owner, dpi, mark, title, body, None, buttons);
+}
+
+fn show(owner: HWND, dpi: f64, mark: Mark, title: &str, body: &str, countdown: Option<Kind>, buttons: Vec<Button>) -> Answer {
+    let dpi = scale(owner, dpi);
+    let reserved = countdown.map(|kind| {
+        let card_w = card_width(&buttons, dpi);
+        let max_w = card_w - PAD_X * 2.0;
+        wrap(&countdown_text(kind, START_SECS), BODY_PX, 400, max_w, dpi)
+            .len()
+            .max(wrap(&countdown_text(kind, 1), BODY_PX, 400, max_w, dpi).len())
+    });
+    let body_text = match countdown {
+        Some(kind) => countdown_text(kind, START_SECS),
+        None => body.to_string(),
+    };
+    let (layout, title, body_lines) = layout_sheet(title, &body_text, reserved, &buttons, dpi);
+    let wpx = ((layout.card_w + MARGIN * 2.0) * dpi).ceil() as i32;
     let hpx = ((layout.card_h + MARGIN * 2.0) * dpi).ceil() as i32;
     let (x, y) = center_on(owner, wpx, hpx);
     register();
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
-            kind,
+            mark,
+            countdown,
             left: START_SECS,
             hover: None,
             pressed: None,
@@ -228,12 +336,13 @@ pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
             dpi,
             layout,
             title,
+            body: body_text,
             body_lines,
         })
     });
     let Some(mut surface) = Surface::new(wpx as u32, hpx as u32) else {
         STATE.with(|s| *s.borrow_mut() = None);
-        return false;
+        return Answer::Cancel;
     };
     let hwnd = unsafe {
         CreateWindowExW(
@@ -253,9 +362,9 @@ pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
     };
     let Ok(hwnd) = hwnd else {
         STATE.with(|s| *s.borrow_mut() = None);
-        return false;
+        return Answer::Cancel;
     };
-    let mut confirmed = false;
+    let mut answer = Answer::Cancel;
     unsafe {
         let draw = |surface: &mut Surface| {
             paint(surface);
@@ -266,11 +375,13 @@ pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
         let previous = GetForegroundWindow();
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(hwnd);
-        let _ = SetTimer(hwnd, TIMER_TICK, 1000, None);
+        if countdown.is_some() {
+            let _ = SetTimer(hwnd, TIMER_TICK, 1000, None);
+        }
         let mut msg = MSG::default();
         loop {
             if let Some(done) = with(|st| st.result).flatten() {
-                confirmed = done;
+                answer = done;
                 break;
             }
             if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
@@ -287,7 +398,9 @@ pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
                 draw(&mut surface);
             }
         }
-        let _ = KillTimer(hwnd, TIMER_TICK);
+        if countdown.is_some() {
+            let _ = KillTimer(hwnd, TIMER_TICK);
+        }
         if GetForegroundWindow() == hwnd && IsWindow(previous).as_bool() {
             let _ = SetForegroundWindow(previous);
         }
@@ -297,12 +410,16 @@ pub fn confirm(owner: HWND, kind: Kind, dpi: f64) -> bool {
         }
     }
     STATE.with(|s| *s.borrow_mut() = None);
-    confirmed
+    answer
 }
 
 fn center_on(owner: HWND, w: i32, h: i32) -> (i32, i32) {
     unsafe {
-        let mon = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        let mon = if owner.0.is_null() {
+            MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+        } else {
+            MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
+        };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetMonitorInfoW(mon, &mut mi).as_bool() {
             let r = mi.rcMonitor;
@@ -315,10 +432,22 @@ fn center_on(owner: HWND, w: i32, h: i32) -> (i32, i32) {
     }
 }
 
-fn client_hit(st: &State, x: i32, y: i32) -> Option<Hit> {
+fn client_hit(st: &State, x: i32, y: i32) -> Option<usize> {
     let cx = x as f32 / st.dpi - MARGIN;
     let cy = y as f32 / st.dpi - MARGIN;
     hit_button(&st.layout, cx, cy)
+}
+
+fn escape_answer(st: &State) -> Answer {
+    if st.layout.buttons.iter().any(|b| b.answer == Answer::Cancel) {
+        Answer::Cancel
+    } else {
+        Answer::Confirm
+    }
+}
+
+fn primary_answer(st: &State) -> Answer {
+    st.layout.buttons.iter().find(|b| b.primary).map(|b| b.answer).unwrap_or(Answer::Confirm)
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -354,8 +483,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_LBUTTONUP => {
             with(|st| {
                 let hit = client_hit(st, x, y);
-                if hit.is_some() && hit == st.pressed {
-                    st.result = Some(hit == Some(Hit::Confirm));
+                if let Some(i) = hit.filter(|i| st.pressed == Some(*i)) {
+                    st.result = st.layout.buttons.get(i).map(|b| b.answer);
                 }
                 st.pressed = None;
             });
@@ -364,15 +493,15 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let k = wp.0 as u16;
             with(|st| {
                 if k == VK_ESCAPE.0 {
-                    st.result = Some(false);
+                    st.result = Some(escape_answer(st));
                 } else if k == VK_RETURN.0 {
-                    st.result = Some(true);
+                    st.result = Some(primary_answer(st));
                 }
             });
         }
         WM_TIMER if wp.0 == TIMER_TICK => {
             with(|st| {
-                if st.result.is_some() {
+                if st.result.is_some() || st.countdown.is_none() {
                     return;
                 }
                 match after_tick(st.left) {
@@ -380,7 +509,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         st.left = next;
                         st.dirty = true;
                     }
-                    None => st.result = Some(true),
+                    None => st.result = Some(Answer::Confirm),
                 }
             });
         }
@@ -442,8 +571,8 @@ fn theme() -> Theme {
 }
 
 fn paint(sf: &mut Surface) {
-    let Some((kind, left, hover, dpi, layout, title, body_lines)) = with(|st| {
-        (st.kind, st.left, st.hover, st.dpi, st.layout, st.title.clone(), st.body_lines)
+    let Some((mark, countdown, left, hover, dpi, layout, title, body, body_lines)) = with(|st| {
+        (st.mark, st.countdown, st.left, st.hover, st.dpi, st.layout.clone(), st.title.clone(), st.body.clone(), st.body_lines)
     }) else {
         return;
     };
@@ -451,7 +580,8 @@ fn paint(sf: &mut Surface) {
     let mut pm = sf.pixmap();
     pm.fill(Color::TRANSPARENT);
     let base = Transform::from_scale(dpi, dpi);
-    let Some(panel) = gfx::rrect(MARGIN, MARGIN, CARD_W, layout.card_h, RADIUS) else { return };
+    let card_w = layout.card_w;
+    let Some(panel) = gfx::rrect(MARGIN, MARGIN, card_w, layout.card_h, RADIUS) else { return };
     if let Some(sp) = panel.clone().transform(base.pre_translate(0.0, 6.0)) {
         if let Some((sh, ox, oy)) = gfx::shadow(&sp, 16.0 * dpi / 2.0, (0, 0, 0, 0x55)) {
             pm.draw_pixmap(ox.round() as i32, oy.round() as i32, sh.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
@@ -467,30 +597,56 @@ fn paint(sf: &mut Surface) {
     paint.set_color(Color::from_rgba8(theme.stroke.2, theme.stroke.1, theme.stroke.0, theme.stroke.3));
     pm.stroke_path(&panel, &paint, &Stroke { width: 0.8, ..Default::default() }, base, None);
 
-    let icon_cx = MARGIN + CARD_W / 2.0;
+    let icon_cx = MARGIN + card_w / 2.0;
     let icon_cy = MARGIN + PAD_TOP + ICON / 2.0;
     fill_circle(&mut pm, icon_cx * dpi, icon_cy * dpi, (ICON / 2.0) * dpi, theme.icon);
-    power_glyph(&mut pm, icon_cx * dpi, icon_cy * dpi, 9.0 * dpi, dpi);
+    match mark {
+        Mark::Power => power_glyph(&mut pm, icon_cx * dpi, icon_cy * dpi, 9.0 * dpi, dpi),
+        Mark::Question => mark_glyph(&mut pm, "?", icon_cx, icon_cy, dpi),
+        Mark::Info => mark_glyph(&mut pm, "i", icon_cx, icon_cy, dpi),
+        Mark::Warning => mark_glyph(&mut pm, "!", icon_cx, icon_cy, dpi),
+    }
 
     let title_h = line_h(TITLE_PX, 600, dpi);
     let mut y = MARGIN + PAD_TOP + ICON + 14.0;
     for line in &title {
-        draw_centered(&mut pm, line, TITLE_PX, 600, theme.title, MARGIN, y, CARD_W, dpi);
+        draw_centered(&mut pm, line, TITLE_PX, 600, theme.title, MARGIN, y, card_w, dpi);
         y += title_h;
     }
-    y += 8.0;
-    let body = wrap(&countdown_text(kind, left), BODY_PX, 400, CARD_W - PAD_X * 2.0, dpi);
-    let body_h = line_h(BODY_PX, 400, dpi);
-    // Keep the buttons still: draw the current lines inside the reserved block.
-    let body_top = y + (body_lines.saturating_sub(body.len()) as f32) * body_h / 2.0;
-    for (i, line) in body.iter().enumerate() {
-        draw_centered(&mut pm, line, BODY_PX, 400, theme.body, MARGIN, body_top + i as f32 * body_h, CARD_W, dpi);
+    if body_lines > 0 {
+        y += 8.0;
+        let text = match countdown {
+            Some(kind) => countdown_text(kind, left),
+            None => body,
+        };
+        let lines = wrap(&text, BODY_PX, 400, card_w - PAD_X * 2.0, dpi);
+        let body_h = line_h(BODY_PX, 400, dpi);
+        // Keep the buttons still: draw the current lines inside the reserved block.
+        let body_top = y + (body_lines.saturating_sub(lines.len()) as f32) * body_h / 2.0;
+        for (i, line) in lines.iter().enumerate() {
+            draw_centered(&mut pm, line, BODY_PX, 400, theme.body, MARGIN, body_top + i as f32 * body_h, card_w, dpi);
+        }
     }
 
-    let cancel_fill = if hover == Some(Hit::Cancel) { theme.cancel_hover } else { theme.cancel };
-    let confirm_fill = if hover == Some(Hit::Confirm) { (0x30, 0x98, 0xFF, 255) } else { (ACCENT.0, ACCENT.1, ACCENT.2, 255) };
-    draw_button(&mut pm, layout.cancel, MARGIN, dpi, cancel_fill, crate::i18n::t("Cancel"), theme.cancel_text);
-    draw_button(&mut pm, layout.confirm, MARGIN, dpi, confirm_fill, crate::i18n::t(action_key(kind)), (255, 255, 255));
+    for (i, placed) in layout.buttons.iter().enumerate() {
+        let hover_on = hover == Some(i);
+        let (fill, text) = if placed.primary {
+            let fill = if hover_on { (0x30, 0x98, 0xFF, 255) } else { (ACCENT.0, ACCENT.1, ACCENT.2, 255) };
+            (fill, (255, 255, 255))
+        } else {
+            let fill = if hover_on { theme.cancel_hover } else { theme.cancel };
+            (fill, theme.cancel_text)
+        };
+        draw_button(&mut pm, placed.btn, MARGIN, dpi, fill, &placed.label, text);
+    }
+}
+
+fn mark_glyph(pm: &mut tiny_skia::PixmapMut<'_>, glyph: &str, cx: f32, cy: f32, dpi: f32) {
+    let font = Font { face: gfx::ui_face(), px: (22.0 * dpi).round() as i32, weight: 600 };
+    let Some(img) = gfx::text_ex(glyph, font, (255, 255, 255)) else { return };
+    let x = (cx * dpi - img.width() as f32 / 2.0).round() as i32;
+    let y = (cy * dpi - img.height() as f32 / 2.0).round() as i32;
+    pm.draw_pixmap(x, y, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 }
 
 fn fill_circle(pm: &mut tiny_skia::PixmapMut<'_>, cx: f32, cy: f32, r: f32, c: (u8, u8, u8, u8)) {
@@ -559,19 +715,33 @@ fn draw_button(pm: &mut tiny_skia::PixmapMut<'_>, btn: Btn, origin: f32, dpi: f3
 mod tests {
     use super::*;
 
+    fn placed(x: f32, answer: Answer, primary: bool) -> Placed {
+        Placed {
+            btn: Btn { x, y: 150.0, w: 72.0, h: 28.0 },
+            answer,
+            primary,
+            label: String::new(),
+        }
+    }
+
     fn sample() -> Layout {
         Layout {
+            card_w: 300.0,
             card_h: 200.0,
-            cancel: Btn { x: 120.0, y: 150.0, w: 72.0, h: 28.0 },
-            confirm: Btn { x: 200.0, y: 150.0, w: 84.0, h: 28.0 },
+            buttons: vec![
+                placed(40.0, Answer::Cancel, false),
+                placed(120.0, Answer::Alternate, false),
+                placed(200.0, Answer::Confirm, true),
+            ],
         }
     }
 
     #[test]
-    fn buttons_hit_cancel_and_confirm() {
+    fn buttons_hit_cancel_alternate_and_confirm() {
         let layout = sample();
-        assert_eq!(hit_button(&layout, 156.0, 164.0), Some(Hit::Cancel));
-        assert_eq!(hit_button(&layout, 240.0, 164.0), Some(Hit::Confirm));
+        assert_eq!(hit_button(&layout, 70.0, 164.0).map(|i| layout.buttons[i].answer), Some(Answer::Cancel));
+        assert_eq!(hit_button(&layout, 150.0, 164.0).map(|i| layout.buttons[i].answer), Some(Answer::Alternate));
+        assert_eq!(hit_button(&layout, 230.0, 164.0).map(|i| layout.buttons[i].answer), Some(Answer::Confirm));
         assert_eq!(hit_button(&layout, 150.0, 40.0), None);
         assert_eq!(hit_button(&layout, 10.0, 164.0), None);
     }
