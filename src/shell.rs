@@ -471,10 +471,9 @@ pub fn launch(target: &str) {
             ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
         } else {
             // a file type with no app behind it (.json on a stock Windows 10) makes ShellExecute stall ~30 s
-            // and then fail silently, so such a file goes straight to Notepad
+            // and then fail silently, so ask the user which app to use instead (never Notepad for a binary)
             if std::path::Path::new(target).is_file() && !has_handler(target) {
-                let (exe, arg) = (wide("notepad.exe"), wide(&format!("\"{target}\"")));
-                ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+                open_with(target);
                 return;
             }
             let t = wide(target);
@@ -559,24 +558,47 @@ fn command_exe(cmd: &str) -> Option<String> {
     Some(t.split_whitespace().next()?.to_string())
 }
 
-/// Whether the file's type has an app registered to open it.
+/// Whether the file's type has an app registered to open it. The "open" verb has to be named for
+/// ASSOCSTR_EXECUTABLE, and Store/shell handlers (Photos, archives) only answer the friendly-app query.
 fn has_handler(path: &str) -> bool {
     let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) else { return false };
     if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd") {
         return true;
     }
     let ext = wide(&format!(".{ext}"));
-    let mut n = 0u32;
+    let verb = wide("open");
+    let query = |kind| -> bool {
+        let mut buf = [0u16; 512];
+        let mut n = buf.len() as u32;
+        unsafe {
+            let r = windows::Win32::UI::Shell::AssocQueryStringW(
+                windows::Win32::UI::Shell::ASSOCF_INIT_IGNOREUNKNOWN,
+                kind,
+                PCWSTR(ext.as_ptr()),
+                PCWSTR(verb.as_ptr()),
+                PWSTR(buf.as_mut_ptr()),
+                &mut n,
+            );
+            r.is_ok() && n > 1
+        }
+    };
+    query(windows::Win32::UI::Shell::ASSOCSTR_EXECUTABLE) || query(windows::Win32::UI::Shell::ASSOCSTR_FRIENDLYAPPNAME)
+}
+
+/// No registered handler: show Windows' "How do you want to open this file?" picker.
+fn open_with(path: &str) {
+    let exe = std::env::var_os("WINDIR")
+        .map(|w| std::path::PathBuf::from(w).join("System32").join("OpenWith.exe"))
+        .filter(|p| p.is_file());
     unsafe {
-        let r = windows::Win32::UI::Shell::AssocQueryStringW(
-            windows::Win32::UI::Shell::ASSOCF_INIT_IGNOREUNKNOWN,
-            windows::Win32::UI::Shell::ASSOCSTR_EXECUTABLE,
-            PCWSTR(ext.as_ptr()),
-            PCWSTR::null(),
-            windows::core::PWSTR::null(),
-            &mut n,
-        );
-        r.is_ok() && n > 0
+        let open = wide("open");
+        if let Some(exe) = exe {
+            let (e, a) = (wide(&exe.to_string_lossy()), wide(&format!("\"{path}\"")));
+            ShellExecuteW(HWND::default(), PCWSTR(open.as_ptr()), PCWSTR(e.as_ptr()), PCWSTR(a.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+        } else {
+            let (verb, t) = (wide("openas"), wide(path));
+            ShellExecuteW(HWND::default(), PCWSTR(verb.as_ptr()), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
     }
 }
 
@@ -779,8 +801,16 @@ pub fn pick_icon_file(owner: HWND) -> Option<String> {
 #[cfg(test)]
 mod launch_fallback {
     #[test]
-    #[ignore]
-    fn unassociated_file_opens_in_notepad() {
+    fn executable_extensions_always_have_a_handler() {
+        for name in ["app.exe", r"C:\Apps\APP.EXE", "shortcut.lnk", "run.bat", "run.cmd"] {
+            assert!(super::has_handler(name), "{name}");
+        }
+        assert!(!super::has_handler("no-extension"));
+    }
+
+    #[test]
+    #[ignore = "opens the Windows Open with dialog"]
+    fn unassociated_file_opens_with_picker_quickly() {
         let p = std::env::current_dir().unwrap().join("target").join("macdock_noassoc.zzqq");
         std::fs::write(&p, "{}").unwrap();
         assert!(!super::has_handler(p.to_str().unwrap()));

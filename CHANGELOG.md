@@ -41,6 +41,10 @@ Each release on GitHub uses its section from this file as its notes.
   strip is free and slides away when a window is maximized or resized over it.
 
 ### Fixed
+- Opening a download (or any other file with a registered handler) now uses its default program again. The
+  handler check called `AssocQueryString` without the `open` verb and missed Store/shell handlers like Photos and
+  archives, so most file types fell through to Notepad; a type with no handler now shows Windows' **Open with**
+  picker instead.
 - `cargo test` no longer rewrites the real `config.json`: the language round-trip test hit a migration save
   inside the config parser and could leave the interface in Chinese after a test run.
 
