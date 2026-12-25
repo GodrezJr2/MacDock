@@ -6,6 +6,48 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Appearance: **Icons on rounded tiles** now also puts the app icons in the Apps window and the classic Launchpad
+  on the same squircle tiles as the dock (grid, recents, search results, folder previews, the folder panel and
+  the drag icon). Spotlight keeps raw icons.
+- Menu bar: a keyboard language indicator sits just before the clock (for example `en` or `gr`), follows the
+  foreground app's layout, and opens a drop-down of every installed keyboard layout; choosing one switches the
+  input language.
+- Right-clicking an app in Spotlight, the Apps window or Launchpad opens a menu with **Run as Administrator**,
+  which starts the app elevated through the UAC prompt.
+- Apps window: drag an app icon onto another to make a folder, or onto a folder to add the app; click a folder to
+  open its panel, and drag an app out of the panel to remove it (a folder left with one app dissolves). Folders are
+  saved in config.json under `AppFolders`.
+- Settings → Dock → **Shape**: **Floating** (the default: a rounded plate above the bottom edge) or **Hanging**, a
+  black bar whose bottom is flush with the screen edge and whose top corners are rounded (`DockShape` in config.json).
+- Settings → Menu Bar: **Automatically hide the menu bar** slides the bar up until the pointer touches the top
+  edge (its reserved strip is given back, so maximized windows use the whole screen), and **Dark menu bar** draws a
+  solid dark strip with white content instead of letting the wallpaper show through. In config.json:
+  `MenuBarAutoHide` and `MenuBarDark` (on by default).
+- Settings → Dock: **Icon margins** tightens the space between the icons and the dock's edge, and **Corner radius**
+  makes the plate squarer (0–32 px; the default is a little less round than before, from 24 to 16).
+- Settings → Appearance: **Background darkness** lays a black overlay over the dock (0–100%), and **Flat dock
+  (no glass)** swaps the frosted, lens-bent plate for a solid background with no drop shadow and only a faint
+  hairline, for a flatter look. In config.json: `DockPadding` (0.2–1), `DockRadius` (0–32), `DockDarkness` (0–1)
+  and `DockFlat`.
+
+### Changed
+- English is now the default interface language; **Auto** in Settings still follows the Windows display language.
+- English is first in the language list and unknown language values fall back to English.
+- With **Automatically hide the dock**, the dock now stays visible whenever no window covers the strip it would
+  occupy (an empty desktop, or windows small enough to clear it), and slides away again when a window is maximized
+  or resized over it.
+- With **Automatically hide the menu bar**, the bar now does the same along the top edge: it stays out while the top
+  strip is free and slides away when a window is maximized or resized over it.
+
+### Fixed
+- Opening a download (or any other file with a registered handler) now uses its default program again. The
+  handler check called `AssocQueryString` without the `open` verb and missed Store/shell handlers like Photos and
+  archives, so most file types fell through to Notepad; a type with no handler now shows Windows' **Open with**
+  picker instead.
+- `cargo test` no longer rewrites the real `config.json`: the language round-trip test hit a migration save
+  inside the config parser and could leave the interface in Chinese after a test run.
+
 ## [0.8.5] - 2026-12-19
 
 ### Fixed

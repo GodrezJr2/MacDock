@@ -189,6 +189,23 @@ pub fn bar_popup(owner: HWND, entries: &[Entry], left: i32, top: i32, dpi: f64) 
     track(owner, entries, Anchor::Below(left, top), dpi, true)
 }
 
+/// The menu shown when right-clicking an app in Spotlight, the Apps window or Launchpad.
+/// Returns true if "Run as Administrator" was chosen.
+pub fn app_menu(owner: isize) -> bool {
+    if owner == 0 {
+        return false;
+    }
+    let hwnd = HWND(owner as *mut _);
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    let d = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    let dpi = if d > 0 { d as f64 / 96.0 } else { 1.0 };
+    let entries = [Entry::item("Run as Administrator")];
+    popup(hwnd, &entries, Anchor::Point(p.x, p.y), dpi) == Some(0)
+}
+
 fn track(owner: HWND, entries: &[Entry], at: Anchor, dpi: f64, from_bar: bool) -> MenuResult {
     if entries.is_empty() {
         return MenuResult::Dismissed;

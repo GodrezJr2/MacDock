@@ -11,7 +11,8 @@ pub enum Lang {
 }
 
 /// Configuration values and the language names shown in Settings.
-pub const LANGUAGES: &[(&str, &str)] = &[("auto", "Auto"), ("en", "English"), ("id", "Indonesia"), ("zh-CN", "简体中文")];
+/// English is first: it is the default, and anything unknown falls back to it.
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("auto", "Auto"), ("id", "Indonesia"), ("zh-CN", "简体中文")];
 
 static LANG: AtomicU8 = AtomicU8::new(0);
 
@@ -20,8 +21,9 @@ pub fn resolve(setting: &str) -> Lang {
     match setting {
         "zh-CN" => Lang::ZhCn,
         "id" => Lang::Id,
-        "en" => Lang::En,
-        _ => from_windows_ui_language(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }),
+        // only an explicit "auto" follows Windows; a missing or unknown value is English
+        "auto" => from_windows_ui_language(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }),
+        _ => Lang::En,
     }
 }
 
@@ -357,6 +359,19 @@ fn id(s: &str) -> Option<&'static str> {
         "days until Christmas" => "hari lagi menuju Natal",
         "1 day until Christmas" => "Besok Natal",
         "Merry Christmas!" => "Selamat Natal!",
+        // dock look
+        "Icon margins" => "Margin ikon",
+        "Corner radius" => "Radius sudut",
+        "Flat dock (no glass)" => "Dock datar (tanpa kaca)",
+        "Background darkness" => "Kegelapan latar",
+        "Automatically hide the menu bar" => "Sembunyikan menu bar otomatis",
+        "Dark menu bar" => "Menu bar gelap",
+        "Shape" => "Bentuk",
+        "Floating" => "Mengambang",
+        "Hanging" => "Menggantung",
+        "Run as Administrator" => "Jalankan sebagai Administrator",
+        "Folder" => "Folder",
+        "Remove from folder" => "Hapus dari folder",
         _ => return None,
     })
 }
@@ -850,6 +865,18 @@ fn zh(s: &str) -> Option<&'static str> {
         "September" => "9月",
         "October" => "10月",
         "November" => "11月",
+        // dock look
+        "Icon margins" => "图标边距",
+        "Corner radius" => "圆角半径",
+        "Flat dock (no glass)" => "扁平 Dock（无玻璃）",
+        "Background darkness" => "背景暗度",
+        "Automatically hide the menu bar" => "自动隐藏菜单栏",
+        "Dark menu bar" => "深色菜单栏",
+        "Shape" => "形状",
+        "Floating" => "悬浮",
+        "Hanging" => "悬挂",
+        "Run as Administrator" => "以管理员身份运行",
+        "Remove from folder" => "从文件夹中移除",
         _ => return None,
     })
 }

@@ -6,6 +6,7 @@
 // the json! in config.rs writes out the whole config object: one more key than the default limit allows
 #![recursion_limit = "256"]
 
+mod app_folders;
 mod backdrop;
 mod badges;
 mod config;
@@ -29,6 +30,7 @@ mod fly_wifi;
 mod flyout;
 mod genie;
 mod i18n;
+mod keyboard_layout;
 mod genie_gpu;
 mod gfx;
 mod menu;
@@ -363,9 +365,9 @@ impl App {
     fn all_apps(&self) -> Box<dyn flyout::Content> {
         let c = self.dock.config();
         if c.launchpad_style == "classic" {
-            Box::new(launchpad::Launchpad::new(!c.reduce_motion))
+            Box::new(launchpad::Launchpad::new(!c.reduce_motion, c.icon_tiles))
         } else {
-            Box::new(apps::Apps::new(!c.reduce_motion))
+            Box::new(apps::Apps::new(!c.reduce_motion, c.icon_tiles))
         }
     }
 
@@ -462,6 +464,11 @@ impl App {
                         }
                         if k == Key::AiUsage && on && c.menu_bar {
                             ai_usage::start(c.claude_limit_5h, c.claude_usage_oauth, || {});
+                        }
+                    }
+                    Key::MenuBarAutoHide | Key::MenuBarDark => {
+                        if let Some(b) = self.bar.as_mut() {
+                            b.set_style(c.menu_bar_auto_hide, c.menu_bar_dark);
                         }
                     }
                     _ => {}
@@ -576,14 +583,26 @@ impl App {
                 self.dock.on_foreground(HWND(h as *mut _));
                 if let Some(b) = self.bar.as_mut() {
                     b.on_foreground(HWND(h as *mut _));
+                    b.check_occlusion();
                 }
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
+                }
+                self.dock.check_occlusion();
+                for d in &mut self.secondary {
+                    d.check_occlusion();
                 }
             }
             Ev::MoveSizeEnd(h) => {
                 if let Some(g) = self.genie.as_mut() {
                     g.on_foreground_or_moved(HWND(h as *mut _));
+                }
+                if let Some(b) = self.bar.as_mut() {
+                    b.check_occlusion();
+                }
+                self.dock.check_occlusion();
+                for d in &mut self.secondary {
+                    d.check_occlusion();
                 }
             }
             Ev::MinimizeStart(h) => {
@@ -636,7 +655,9 @@ impl App {
                     self.close_flyout();
                     match cmd {
                         flyout::Cmd::Launch(t) => shell::launch(&t),
-                        flyout::Cmd::Pin(t) => self.dock.pin(&t),
+                        flyout::Cmd::RunAsAdmin(t) => {
+                            shell::run_as_admin(&t);
+                        }
                         flyout::Cmd::Copy(s) => {
                             shell::copy_text(&s);
                         }
@@ -910,7 +931,9 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     dropfiles::register(hwnd);
     let genie = cfg.genie.then(genie::Genie::new);
     let bar = cfg.menu_bar.then(|| {
-        let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
+        let mut b = menubar::MenuBar::new(
+            menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent, cfg.menu_bar_auto_hide, cfg.menu_bar_dark,
+        );
         b.set_solid_option(cfg.menu_bar_solid);
         b.set_reduce_motion(cfg.reduce_motion);
         b

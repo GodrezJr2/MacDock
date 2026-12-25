@@ -119,10 +119,10 @@ pub enum Cmd {
     Close,
     /// close and open this target (ms-settings: page, app)
     Launch(String),
+    /// close and run this app elevated (UAC)
+    RunAsAdmin(String),
     /// Control Center's Wi-Fi row: swap to the Wi-Fi flyout
     OpenWifi,
-    /// close and keep this app in the dock
-    Pin(String),
     /// close and put this text on the clipboard (Spotlight's sums)
     Copy(String),
     /// window panels only (traffic lights): minimize, and fill the screen / back
@@ -530,6 +530,10 @@ pub trait Content {
     fn press(&mut self, _id: u32, _fx: f32) {}
     fn drag(&mut self, _id: u32, _fx: f32) {}
     fn release(&mut self, _id: u32, _fx: f32) {}
+    /// The same press/drag/release with the pointer in content DIPs, for drag-and-drop between spots.
+    fn press_at(&mut self, _id: u32, _x: f32, _y: f32) {}
+    fn drag_at(&mut self, _id: u32, _x: f32, _y: f32) {}
+    fn release_at(&mut self, _id: u32, _x: f32, _y: f32) {}
     /// Mouse over a spot changed (the tray forwards it to the app).
     fn hover(&mut self, _id: Option<u32>) {}
     fn wheel(&mut self, _delta: i32) {}
@@ -823,6 +827,7 @@ impl Flyout {
                 if let Some(id) = self.press {
                     if let Some(s) = self.spots.iter().find(|s| s.id == id).copied() {
                         self.content.drag(id, Self::frac(&s, p));
+                        self.content.drag_at(id, p.0, p.1);
                     }
                 }
                 let hot = self.spot_at(p).map(|s| s.id);
@@ -847,6 +852,7 @@ impl Flyout {
                 if let Some(s) = self.spot_at(p) {
                     self.press = Some(s.id);
                     self.content.press(s.id, Self::frac(&s, p));
+                    self.content.press_at(s.id, p.0, p.1);
                 } else if self.window && !self.full && self.content.drag_area(p.0, p.1) {
                     self.drag_window();
                 }
@@ -859,6 +865,7 @@ impl Flyout {
                 if let Some(id) = self.press.take() {
                     if let Some(s) = self.spots.iter().find(|s| s.id == id).copied() {
                         self.content.release(id, Self::frac(&s, p));
+                        self.content.release_at(id, p.0, p.1);
                     }
                     if self.spot_at(p).is_some_and(|s| s.id == id) {
                         let s = self.spot_at(p).unwrap();
