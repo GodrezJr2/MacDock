@@ -6,6 +6,7 @@
 // The config's `json!` object in config::to_value is large enough to need more than the default depth.
 #![recursion_limit = "256"]
 
+mod app_folders;
 mod backdrop;
 mod badges;
 mod config;
@@ -29,6 +30,7 @@ mod fly_wifi;
 mod flyout;
 mod genie;
 mod i18n;
+mod keyboard_layout;
 mod genie_gpu;
 mod gfx;
 mod menu;

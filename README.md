@@ -115,8 +115,9 @@ notification-area icons (Discord, Steam, …).
   itself); when a newer one is out, a blue dot sits on the logo and the menu shows **Update Available**. Click it
   to install: MacDock downloads the release's `macdock.exe`, checks it against `macdock.exe.sha256`, puts it in
   place of the running one (wherever that is) and restarts. **No** opens the release page instead
-- Battery, Wi-Fi, **Spotlight** search, Control Center and the clock, which drops a **calendar** (month view, arrows or the
-  wheel step months, rows for the notification center and date & time settings)
+- Battery, Wi-Fi, **Spotlight** search, Control Center, the **keyboard language indicator** (the foreground app's
+  layout as `en`, `gr`, …; click it to pick any installed layout and switch), and the clock, which drops a **calendar**
+  (month view, arrows or the wheel step months, rows for the notification center and date & time settings)
 - **AI usage** for Claude Code and Codex: a ring with the limit closest to running out and the live
   burn rate in tok/s. Its flyout shows tok/s over 5 and 30 minutes, the last 24 hours, each limit with the
   points used per 5 / 30 minutes, when the current pace would hit it, and every session that burned
@@ -196,6 +197,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | Key | Default | What it does |
 | --- | --- | --- |
 | `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, or `macdock:apps` for the Apps item |
+| `AppFolders` | `[]` | Folders in the Apps window, made by dragging one app onto another: `[{ "Name": "Folder", "Apps": ["spec", ...] }]` |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
 | `Magnify` | `1.75` | Size of the icon under the pointer, relative to rest |

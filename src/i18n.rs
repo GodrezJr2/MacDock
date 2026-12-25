@@ -11,7 +11,8 @@ pub enum Lang {
 }
 
 /// Configuration values and the language names shown in Settings.
-pub const LANGUAGES: &[(&str, &str)] = &[("auto", "Auto"), ("en", "English"), ("id", "Indonesia"), ("zh-CN", "简体中文")];
+/// English is first: it is the default, and anything unknown falls back to it.
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("auto", "Auto"), ("id", "Indonesia"), ("zh-CN", "简体中文")];
 
 static LANG: AtomicU8 = AtomicU8::new(0);
 
@@ -20,8 +21,9 @@ pub fn resolve(setting: &str) -> Lang {
     match setting {
         "zh-CN" => Lang::ZhCn,
         "id" => Lang::Id,
-        "en" => Lang::En,
-        _ => from_windows_ui_language(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }),
+        // only an explicit "auto" follows Windows; a missing or unknown value is English
+        "auto" => from_windows_ui_language(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() }),
+        _ => Lang::En,
     }
 }
 
@@ -321,6 +323,8 @@ fn id(s: &str) -> Option<&'static str> {
         "Floating" => "Mengambang",
         "Hanging" => "Menggantung",
         "Run as Administrator" => "Jalankan sebagai Administrator",
+        "Folder" => "Folder",
+        "Remove from folder" => "Hapus dari folder",
         _ => return None,
     })
 }
@@ -784,6 +788,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "Floating" => "悬浮",
         "Hanging" => "悬挂",
         "Run as Administrator" => "以管理员身份运行",
+        "Remove from folder" => "从文件夹中移除",
         _ => return None,
     })
 }

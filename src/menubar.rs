@@ -14,7 +14,7 @@ use windows::Win32::System::Power::{GetSystemPowerStatus, SetSuspendState, SYSTE
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, TrackMouseEvent, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, TrackMouseEvent, HKL, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::{ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,6 +38,9 @@ const TIMER_DISPLAY: usize = 2;
 const TIMER_WALLPAPER: usize = 3;
 /// auto-hide: poll the pointer, slide the bar in and out
 const TIMER_EDGE: usize = 4;
+/// follow the foreground app's keyboard layout (Win+Space, the Windows indicator)
+const TIMER_LANG: usize = 5;
+const LANG_POLL_MS: u32 = 500;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const VK_CONTROL: u8 = 0x11;
@@ -115,6 +118,7 @@ enum Item {
     Apps,
     Search,
     Cc,
+    Lang,
     Clock,
 }
 
@@ -444,6 +448,9 @@ pub struct MenuBar {
     update: bool, // a newer release is out: dot on the logo, item in its menu
     battery: Option<(u8, bool, bool)>,
     net: Net,
+    lang_hkl: Option<HKL>,
+    lang_code: String,
+    layouts: Vec<crate::keyboard_layout::Layout>,
     tracking: bool,
     dirty: bool,
     pub auto_hide_dock: bool,
@@ -463,12 +470,15 @@ impl MenuBar {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         let b = power();
         let n = read_net();
+        let lang_hkl = crate::keyboard_layout::active();
+        let lang_code = lang_hkl.map(crate::keyboard_layout::code_for).unwrap_or_else(|| "en".into());
         watch_net();
         MenuBar {
             hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, tray, battery_pct,
             ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
+            lang_hkl, lang_code, layouts: Vec::new(),
             tracking: false, dirty: true, auto_hide_dock: false,
             auto_hide, dark, hide: 0.0, last_near: Instant::now(), occluded: false,
         }
@@ -478,6 +488,7 @@ impl MenuBar {
         self.load_frost();
         unsafe {
             SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+            SetTimer(self.hwnd, TIMER_LANG, LANG_POLL_MS, None);
             if self.auto_hide {
                 SetTimer(self.hwnd, TIMER_EDGE, 60, None);
             }
@@ -577,8 +588,10 @@ impl MenuBar {
             if on {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 let _ = KillTimer(self.hwnd, TIMER_TICK);
+                let _ = KillTimer(self.hwnd, TIMER_LANG);
             } else {
                 SetTimer(self.hwnd, TIMER_TICK, 1000, None);
+                SetTimer(self.hwnd, TIMER_LANG, LANG_POLL_MS, None);
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 self.tick();
                 self.dirty = true;
@@ -623,13 +636,31 @@ impl MenuBar {
         if name != self.app_name {
             self.app_name = name;
             self.dirty = true;
-            self.render();
+        }
+        self.refresh_lang();
+        self.render();
+    }
+
+    /// Follow the foreground app's keyboard layout (Win+Space, the Windows indicator or a per-app layout).
+    fn refresh_lang(&mut self) {
+        let hkl = crate::keyboard_layout::active();
+        if hkl == self.lang_hkl {
+            return;
+        }
+        self.lang_hkl = hkl;
+        if let Some(h) = hkl {
+            let code = crate::keyboard_layout::code_for(h);
+            if code != self.lang_code {
+                self.lang_code = code;
+                self.dirty = true;
+            }
         }
     }
 
     /// Clock every second; battery too; the network every 5 s.
     fn tick(&mut self) {
         self.check_occlusion();
+        self.refresh_lang();
         let c = clock_text();
         if c != self.clock {
             self.clock = c;
@@ -728,6 +759,7 @@ impl MenuBar {
                 self.load_frost();
             }
             BarEv::Timer(TIMER_EDGE) => self.auto_hide_tick(),
+            BarEv::Timer(TIMER_LANG) => self.refresh_lang(),
             BarEv::Timer(_) => {}
             BarEv::Display => unsafe {
                 // let Windows settle (several messages arrive per change), then refit once
@@ -909,6 +941,13 @@ impl MenuBar {
             Item::Cc => return Some(BarAct::Flyout(Extra::ControlCenter, l, r)),
             Item::Search => return Some(BarAct::Flyout(Extra::Spotlight, l, r)),
             Item::Apps => return Some(BarAct::Flyout(Extra::Launchpad, l, r)),
+            Item::Lang => {
+                self.layouts = crate::keyboard_layout::installed();
+                if self.layouts.is_empty() {
+                    return None;
+                }
+                return self.show_menu(i);
+            }
             Item::Clock => return Some(BarAct::Flyout(Extra::Calendar, l, r)),
         }
     }
@@ -917,6 +956,12 @@ impl MenuBar {
 
     fn show_menu(&mut self, mut i: usize) -> Option<BarAct> {
         loop {
+            if self.slots[i].item == Item::Lang {
+                self.layouts = crate::keyboard_layout::installed();
+                if self.layouts.is_empty() {
+                    return None;
+                }
+            }
             let (entries, acts) = self.menu_entries(self.slots[i].item);
             self.open = Some(i);
             self.dirty = true;
@@ -927,7 +972,7 @@ impl MenuBar {
             self.dirty = true;
             if let menu::MenuResult::BarClick(x) = result {
                 if let Some(next) = self.slot_at(x).filter(|&next| next != i) {
-                    if matches!(self.slots[next].item, Item::Logo | Item::App | Item::Menu(_)) {
+                    if matches!(self.slots[next].item, Item::Logo | Item::App | Item::Menu(_) | Item::Lang) {
                         i = next;
                         continue;
                     }
@@ -953,6 +998,15 @@ impl MenuBar {
                 (Entry::Sep, Do::None),
                 (Entry::item(crate::i18n::fill("Quit {}", &app)), Do::QuitApp),
             ]),
+            Item::Lang => split(
+                self.layouts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        (Entry::named(l.name.as_str()).gesture(&l.code).checked(self.lang_hkl == Some(l.hkl)), Do::Lang(i))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             Item::Menu("File") => split(vec![
                 (Entry::item("New Window").gesture("Ctrl+N"), Do::Keys(&[VK_CONTROL, b'N'])),
                 (Entry::item("New Tab").gesture("Ctrl+T"), Do::Keys(&[VK_CONTROL, b'T'])),
@@ -1038,6 +1092,18 @@ impl MenuBar {
     fn run(&mut self, d: Do) -> Option<BarAct> {
         match d {
             Do::None => {}
+            Do::Lang(i) => {
+                if let Some(l) = self.layouts.get(i).cloned() {
+                    let target = if self.target_ok() { self.target } else { unsafe { GetForegroundWindow() } };
+                    crate::keyboard_layout::switch_to(l.hkl, target);
+                    self.lang_hkl = Some(l.hkl);
+                    if l.code != self.lang_code {
+                        self.lang_code = l.code;
+                        self.dirty = true;
+                    }
+                    self.render();
+                }
+            }
             Do::Keys(k) => {
                 // hand focus back to the app the user was in, then send it the shortcut
                 if self.target_ok() {
@@ -1232,6 +1298,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             Item::Search => self.text_w("\u{E721}", self.glyph_font(GLYPH_PX)),
             Item::Apps => self.text_w("\u{F0E2}", self.glyph_font(GLYPH_PX)),
             Item::Cc => 17.0,
+            Item::Lang => self.text_w(&self.lang_code, self.font(400)),
             Item::Clock => self.text_w(&self.clock, self.font(400)),
         }
     }
@@ -1254,7 +1321,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
         if self.battery.is_some() {
             right.push(Item::Battery);
         }
-        right.extend([Item::Net, Item::Apps, Item::Search, Item::Cc, Item::Clock]);
+        right.extend([Item::Net, Item::Apps, Item::Search, Item::Cc, Item::Lang, Item::Clock]);
         let mut x = self.screen_w - SIDE;
         for it in right.into_iter().rev() {
             let w = self.content_w(it) + PAD_X * 2.0;
@@ -1349,6 +1416,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Search => self.draw_text(&mut content, "\u{E721}", self.glyph_font(GLYPH_PX), cx, mid),
                 Item::Apps => self.draw_text(&mut content, "\u{F0E2}", self.glyph_font(GLYPH_PX), cx, mid),
                 Item::Cc => draw_cc(&mut content, cx, mid, dpi),
+                Item::Lang => self.draw_text(&mut content, &self.lang_code, self.font(400), cx, mid),
                 Item::Clock => self.draw_text(&mut content, &self.clock, self.font(400), cx, mid),
             }
         }
@@ -1403,6 +1471,7 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
 
 enum Do {
     None,
+    Lang(usize),
     Keys(&'static [u8]),
     KeysNow(&'static [u8]),
     Launch(&'static str),

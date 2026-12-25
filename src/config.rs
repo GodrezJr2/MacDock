@@ -293,12 +293,19 @@ fn write_atomic(s: &str) {
 
 impl Config {
     pub fn load() -> Config {
-        let Some(c) = Self::from_value(std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok())) else {
+        let raw = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok());
+        let had_apps = raw.as_ref().and_then(|v| v.get("AppsInDock")).is_some();
+        let Some(c) = Self::from_value(raw) else {
             let mut c = Config::default();
             c.extra.insert("AppsInDock".into(), Value::Bool(true));
             c.save();
             return c;
         };
+        // the one-time Apps item migration is saved here, not inside from_value: parsing must have no side effects
+        // (unit tests round-trip configs through from_value and once rewrote the real config.json)
+        if !had_apps {
+            c.save();
+        }
         c
     }
 
@@ -409,7 +416,6 @@ impl Config {
                 c.pinned.insert(c.pinned.len().min(1), APPS_ITEM.into());
             }
             c.extra.insert("AppsInDock".into(), Value::Bool(true));
-            c.save();
         }
         Some(c)
     }
