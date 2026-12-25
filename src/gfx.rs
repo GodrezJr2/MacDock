@@ -170,6 +170,21 @@ pub fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     p.finish()
 }
 
+/// A rounded rect with round top corners and square bottom corners: a bar hanging from the screen's bottom edge.
+pub fn rrect_top(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h).max(0.0);
+    let k = r * 0.447_715;
+    let mut p = PathBuilder::new();
+    p.move_to(x, y + h);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + k, x + k, y, x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - k, y, x + w, y + k, x + w, y + r);
+    p.line_to(x + w, y + h);
+    p.close();
+    p.finish()
+}
+
 /// What the primary screen's desktop shows, "fill" fitted and shrunk hard to `fw` x `fh` (the shrink is the blur).
 pub fn wallpaper(fw: u32, fh: u32) -> Option<Pixmap> {
     wallpaper_on(None, fw, fh)

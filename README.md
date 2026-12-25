@@ -66,7 +66,7 @@ Same laptop, same wallpaper, a minute apart.
 - Drag to reorder, drag out to remove, right-click for windows, Keep in Dock, Show in Explorer and Quit
 - **Dock position**: Left, Bottom or Right (Settings → Dock → Dock position screen, `DockPosition`). A side dock stacks its icons vertically and magnifies them toward the screen, and it sits on the monitor at that edge of the desktop, not on every screen. The menu bar stays on top. The wireless-battery tile is a wide chip on the bottom and one square icon on a side dock
 - **Auto-hide**, and icons shrink once the dock reaches the screen edges. The dock slides off whichever edge it sits on
-- Icons sit on macOS-style squircle tiles; right-click → **Change Icon…** picks your own image
+- Icons sit on macOS-style squircle tiles (the same switch tiles the Apps window and Launchpad icons); right-click → **Change Icon…** picks your own image
 - **Drop files** on an app icon to open them with it, or on the Trash to recycle them
 - **Recent apps** (the last 3 you quit) after a divider, and a **Downloads stack** next to the Trash
 
@@ -118,8 +118,9 @@ notification-area icons (Discord, Steam, …).
   itself); when a newer one is out, a blue dot sits on the logo and the menu shows **Update Available**. Click it
   to install: MacDock downloads the release's `macdock.exe`, checks it against `macdock.exe.sha256`, puts it in
   place of the running one (wherever that is) and restarts. **No** opens the release page instead
-- Battery, Wi-Fi, **Spotlight** search, Control Center and the clock, which drops a **calendar** (month view, arrows or the
-  wheel step months, rows for the notification center and date & time settings)
+- Battery, Wi-Fi, **Spotlight** search, Control Center, the **keyboard language indicator** (the foreground app's
+  layout as `en`, `gr`, …; click it to pick any installed layout and switch), and the clock, which drops a **calendar**
+  (month view, arrows or the wheel step months, rows for the notification center and date & time settings)
 - **AI usage** for Claude Code and Codex: a ring with the limit closest to running out and the live
   burn rate in tok/s. Its flyout shows tok/s over 5 and 30 minutes, the last 24 hours, each limit with the
   points used per 5 / 30 minutes, when the current pace would hit it, and every session that burned
@@ -250,6 +251,7 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | Key | Default | What it does |
 | --- | --- | --- |
 | `Pinned` | Explorer, Apps, Chrome, Outlook, Terminal, VS Code, Discord, Settings | Dock items: `shell:AppsFolder\<AppID>`, a `.lnk`, an `.exe`, a folder (a click opens it), or `macdock:apps` for the Apps item |
+| `AppFolders` | `[]` | Folders in the Apps window, made by dragging one app onto another: `[{ "Name": "Folder", "Apps": ["spec", ...] }]` |
 | `LaunchpadStyle` | `"apps"` | What the Apps icon opens: `"apps"` (the macOS 26 Apps window) or `"classic"` (full-screen Launchpad) |
 | `IconSize` | `52` | Icon size at rest, in pixels |
 | `DockPosition` | `"bottom"` | Dock edge: `"left"`, `"bottom"` or `"right"`. Left and right stack icons vertically and magnify them inward, and the dock is only on the monitor at that edge of the desktop. The wireless-battery tile is a wide chip on the bottom and one square icon on a side |
@@ -259,6 +261,8 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `IconTiles` | `true` | Put every icon on a squircle tile |
 | `Badges` | `true` | Red unread badges |
 | `MenuBar` | `true` | Show the menu bar |
+| `MenuBarAutoHide` | `false` | Slide the menu bar away until the pointer touches the top edge |
+| `MenuBarDark` | `true` | A solid dark background behind the menu bar (white content) |
 | `TrayIcons` | `true` | Host notification-area icons behind the `^` item |
 | `HideTaskbar` | `true` | Hide the Windows taskbar while MacDock runs |
 | `DesktopWidgets` | `true` | Clock, date, battery and system widgets on the desktop |
@@ -277,6 +281,11 @@ Settings live in `%APPDATA%\MacDock\config.json`, created on first run.
 | `AiUsage` | `true` | Claude Code / Codex usage item in the menu bar (shown once either has logs) |
 | `ClaudeUsageOAuth` | `false` | Read Claude's real 5-hour / weekly limits from `api.anthropic.com/api/oauth/usage` with the login in `~/.claude/.credentials.json` |
 | `ClaudeLimit5h` | `null` | Tokens per 5-hour Claude block that count as 100% (input + cache writes + output) |
+| `DockPadding` | `1.0` | Scale of the padding between the icons and the dock's edge, 0.2–1 (lower = tighter) |
+| `DockShape` | `"floating"` | `"floating"` (a plate above the edge) or `"hanging"` (a black bar flush to the screen bottom) |
+| `DockRadius` | `16` | Dock corner radius in pixels, 0–32 (lower = squarer) |
+| `DockDarkness` | `0.0` | Black overlay over the dock's background, 0–1 |
+| `DockFlat` | `false` | Flat solid dock background instead of the frosted glass (no drop shadow) |
 
 A crash writes `%APPDATA%\MacDock\panic.log` and still puts the taskbar back.
 

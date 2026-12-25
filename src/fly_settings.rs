@@ -29,6 +29,8 @@ pub enum Key {
     Badges,
     HideTaskbar,
     MenuBar,
+    MenuBarAutoHide,
+    MenuBarDark,
     Widgets,
     Switcher,
     ThisScreen,
@@ -59,6 +61,11 @@ pub enum Key {
     DockGap,
     /// 0 left, 1 bottom, 2 right
     DockPosition,
+    DockPadding,
+    DockDarkness,
+    DockFlat,
+    DockRadius,
+    DockShape,
     /// 0 auto, 1 English, 2 Indonesian, 3 Simplified Chinese
     Language,
     InterfaceFont,
@@ -94,13 +101,15 @@ pub enum Change {
 
 const STYLES: [&str; 2] = ["apps", "classic"];
 const STYLE_NAMES: [&str; 2] = ["Apps window", "Full screen"];
+const SHAPES: [&str; 2] = ["floating", "hanging"];
+const SHAPE_NAMES: [&str; 2] = ["Floating", "Hanging"];
 const SEASONS: [&str; 3] = ["auto", "on", "off"];
 const SEASON_NAMES: [&str; 3] = ["December", "On", "Off"];
 const PREVIEWS: [&str; 2] = ["fan", "picker"];
 const PREVIEW_NAMES: [&str; 2] = ["Fan", "Previews"];
 const POS_NAMES: [&str; 3] = ["Left", "Bottom", "Right"];
 /// the choice rows, in the order their option ids are numbered (ID_CHOICE + 10 * row + option)
-const CHOICES: [Key; 5] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor, Key::WindowPreview];
+const CHOICES: [Key; 6] = [Key::LaunchpadStyle, Key::Seasonal, Key::DockTint, Key::DockTintColor, Key::DockShape, Key::WindowPreview];
 const TINT_NAMES: [&str; 5] = ["None", "Auto", "Dark", "Light", "Colour"];
 const TINT_COLOR_NAMES: [&str; 6] = ["Blue", "Purple", "Pink", "Orange", "Green", "Custom…"];
 /// Tint colour option that opens the Windows colour picker (any colour)
@@ -207,6 +216,31 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
             c.dock_tint_strength = s;
             return changed;
         }
+        Key::DockPadding => {
+            let s = ((v * 20.0).round() / 20.0).clamp(config::DOCK_PADDING.0, config::DOCK_PADDING.1);
+            let changed = c.dock_padding != s;
+            c.dock_padding = s;
+            return changed;
+        }
+        Key::DockDarkness => {
+            let s = ((v * 20.0).round() / 20.0).clamp(0.0, 1.0);
+            let changed = c.dock_darkness != s;
+            c.dock_darkness = s;
+            return changed;
+        }
+        Key::DockRadius => {
+            let s = v.round().clamp(config::DOCK_RADIUS.0, config::DOCK_RADIUS.1);
+            let changed = c.dock_radius != s;
+            c.dock_radius = s;
+            return changed;
+        }
+        Key::DockShape => {
+            let s = SHAPES[(v.round() as usize).min(SHAPES.len() - 1)];
+            let changed = c.dock_shape != s;
+            c.dock_shape = s.into();
+            return changed;
+        }
+        Key::DockFlat => Some(&mut c.dock_flat),
         Key::Snow => Some(&mut c.snow),
         Key::AutoHide => Some(&mut c.auto_hide),
         Key::Recents => Some(&mut c.show_recents),
@@ -217,6 +251,8 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::Badges => Some(&mut c.badges),
         Key::HideTaskbar => Some(&mut c.hide_taskbar),
         Key::MenuBar => Some(&mut c.menu_bar),
+        Key::MenuBarAutoHide => Some(&mut c.menu_bar_auto_hide),
+        Key::MenuBarDark => Some(&mut c.menu_bar_dark),
         Key::Widgets => Some(&mut c.desktop_widgets),
         Key::Switcher => Some(&mut c.app_switcher),
         Key::ThisScreen => Some(&mut c.switcher_this_screen),
@@ -334,9 +370,12 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
     match p {
         0 => {
             v.push(("", vec![
+                Row::Choice(Key::DockShape, "Shape", &SHAPE_NAMES),
                 Row::Slider(Key::IconSize, "Size", 32.0, 96.0),
                 Row::Slider(Key::Magnify, "Magnification", 1.0, 3.0),
                 Row::Slider(Key::DockGap, "Distance from the screen edge", config::DOCK_GAP.0, config::DOCK_GAP.1),
+                Row::Slider(Key::DockPadding, "Icon margins", config::DOCK_PADDING.0, config::DOCK_PADDING.1),
+                Row::Slider(Key::DockRadius, "Corner radius", config::DOCK_RADIUS.0, config::DOCK_RADIUS.1),
                 Row::Menu(Key::DockPosition, "Dock position screen", &POS_NAMES),
             ]));
             let mut dock = vec![
@@ -356,13 +395,15 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
             v.push(("", dock));
         }
         1 => {
-            let mut glass = vec![
-                Row::Switch(Key::LiveGlass, "Show windows through the glass"),
-                Row::Switch(Key::Tiles, "Icons on rounded tiles"),
-                Row::Choice(Key::DockTint, "Glass tint", &TINT_NAMES),
-            ];
-            if c.dock_tint == "color" { glass.push(Row::Swatches(Key::DockTintColor, "Tint colour")); }
-            if c.dock_tint != "none" { glass.push(Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0)); }
+            let mut glass = vec![Row::Switch(Key::DockFlat, "Flat dock (no glass)")];
+            if !c.dock_flat {
+                glass.push(Row::Switch(Key::LiveGlass, "Show windows through the glass"));
+                glass.push(Row::Choice(Key::DockTint, "Glass tint", &TINT_NAMES));
+                if c.dock_tint == "color" { glass.push(Row::Swatches(Key::DockTintColor, "Tint colour")); }
+                if c.dock_tint != "none" { glass.push(Row::Slider(Key::DockTintStrength, "Tint strength", 0.0, 1.0)); }
+            }
+            glass.push(Row::Slider(Key::DockDarkness, "Background darkness", 0.0, 1.0));
+            glass.push(Row::Switch(Key::Tiles, "Icons on rounded tiles"));
             v.push(("Glass", glass));
             v.push(("", vec![Row::Dropdown(Key::InterfaceFont), Row::Choice(Key::LaunchpadStyle, "All apps", &STYLE_NAMES)]));
             let mut xmas = vec![Row::Choice(Key::Seasonal, "Christmas theme", &SEASON_NAMES)];
@@ -372,6 +413,8 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
         2 => {
             let mut bar = vec![Row::Switch(Key::MenuBar, "Menu bar")];
             if c.menu_bar {
+                bar.push(Row::Switch(Key::MenuBarAutoHide, "Automatically hide the menu bar"));
+                bar.push(Row::Switch(Key::MenuBarDark, "Dark menu bar"));
                 bar.push(Row::Switch(Key::BatteryPct, "Battery percentage"));
                 bar.push(Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"));
                 bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
@@ -474,6 +517,8 @@ impl Settings {
             Key::GenieMs | Key::HideDelay => crate::i18n::fmt!("{:.2} s", "{:.2} 秒", v / 1000.0),
             Key::MagnifySpeed | Key::HideSpeed => format!("{v:.2}×"),
             Key::DockTintStrength => format!("{:.0}%", v * 100.0),
+            Key::DockPadding | Key::DockDarkness => format!("{:.0}%", v * 100.0),
+            Key::DockRadius => crate::i18n::fmt!("{v:.0} px", "{v:.0} 像素"),
             _ => String::new(),
         }
     }
@@ -680,6 +725,11 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::DockTintColor => config::TINT_COLORS.iter().position(|(n, _)| n.eq_ignore_ascii_case(&c.dock_tint_color)).map_or(TINT_CUSTOM as f64, |i| i as f64),
         Key::DockTintStrength => c.dock_tint_strength,
         Key::DockGap => c.dock_gap,
+        Key::DockPadding => c.dock_padding,
+        Key::DockDarkness => c.dock_darkness,
+        Key::DockRadius => c.dock_radius,
+        Key::DockShape => SHAPES.iter().position(|s| *s == c.dock_shape).unwrap_or(0) as f64,
+        Key::DockFlat => b(c.dock_flat),
         Key::Snow => b(c.snow),
         Key::AutoHide => b(c.auto_hide),
         Key::Recents => b(c.show_recents),
@@ -690,6 +740,8 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::Badges => b(c.badges),
         Key::HideTaskbar => b(c.hide_taskbar),
         Key::MenuBar => b(c.menu_bar),
+        Key::MenuBarAutoHide => b(c.menu_bar_auto_hide),
+        Key::MenuBarDark => b(c.menu_bar_dark),
         Key::Widgets => b(c.desktop_widgets),
         Key::Switcher => b(c.app_switcher),
         Key::ThisScreen => b(c.switcher_this_screen),
@@ -716,12 +768,12 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 48] = [
+const ALL: [Key; 55] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+    Key::HideTaskbar, Key::MenuBar, Key::MenuBarAutoHide, Key::MenuBarDark, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce, Key::BounceUntilOpened,
-    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::MenuBarSolid,
+    Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::DockPadding, Key::DockDarkness, Key::DockFlat, Key::DockRadius, Key::DockShape, Key::MenuBarSolid,
     Key::FullscreenReveal, Key::WindowPreview, Key::WindowDots, Key::ClickCycles, Key::MenuBarFullscreen,
 ];
 
