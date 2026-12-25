@@ -117,6 +117,17 @@ impl Summary {
     pub fn worst_pct(&self) -> Option<f64> {
         self.providers().filter_map(|p| p.worst().map(|l| l.used)).reduce(f64::max)
     }
+    /// True when the menu bar's AI item should wear the Codex mark: Codex has data and its worst limit
+    /// is at least Claude's (or Claude has none).
+    pub fn codex_leads(&self) -> bool {
+        let worst = |p: &Option<Provider>| p.as_ref().and_then(|p| p.worst()).map(|l| l.used);
+        match (worst(&self.codex), worst(&self.claude)) {
+            (Some(c), Some(cl)) => c >= cl,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => self.codex.is_some() && self.claude.is_none(),
+        }
+    }
 }
 
 static SUMMARY: Mutex<Option<Arc<Summary>>> = Mutex::new(None);
@@ -797,6 +808,19 @@ mod tests {
         s.codex.as_mut().unwrap().tok5 = 1;
         assert_eq!(s.active_rate(), Some(1.0 / 300.0));
         assert_ne!(s.key(), idle_key);
+    }
+
+    #[test]
+    fn codex_leads_when_it_has_the_higher_limit_or_is_alone() {
+        let lim = |used: f64| Provider { limits: vec![Limit { label: "24-hour".into(), used, ..Limit::default() }], ..Provider::default() };
+        let only_codex = Summary { codex: Some(Provider::default()), ..Summary::default() };
+        assert!(only_codex.codex_leads());
+        let both = |c, cl| Summary { codex: Some(lim(c)), claude: Some(lim(cl)), ..Summary::default() };
+        assert!(both(7.0, 3.0).codex_leads());
+        assert!(both(5.0, 5.0).codex_leads());
+        assert!(!both(2.0, 9.0).codex_leads());
+        let only_claude = Summary { claude: Some(lim(4.0)), ..Summary::default() };
+        assert!(!only_claude.codex_leads());
     }
 
     #[test]

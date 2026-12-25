@@ -15,6 +15,8 @@ mod dock_snow;
 mod dropfiles;
 mod fan;
 mod ai_usage;
+mod trae_usage;
+mod fly_trae;
 mod apps;
 mod spotlight;
 mod claude_oauth;
@@ -243,6 +245,7 @@ impl App {
         if bar_away != self.bar_away {
             self.bar_away = bar_away;
             ai_usage::set_paused(bar_away); // its numbers are only shown in the bar
+            trae_usage::set_paused(bar_away);
             if let Some(b) = self.bar.as_mut() {
                 b.set_hidden(bar_away);
             }
@@ -284,6 +287,7 @@ impl App {
             menubar::Extra::ControlCenter => Box::new(fly_cc::ControlCenter::new()),
             menubar::Extra::Tray => Box::new(fly_tray::TrayFly::new()),
             menubar::Extra::Ai => Box::new(fly_ai::AiFly::new()),
+            menubar::Extra::Trae => Box::new(fly_trae::TraeFly::new()),
             menubar::Extra::Calendar => Box::new(fly_cal::CalFly::new()),
             menubar::Extra::Settings => return self.open_settings(),
             menubar::Extra::Launchpad => self.all_apps(),
@@ -451,10 +455,11 @@ impl App {
                     Key::ReduceMotion => {
                         if let Some(b) = self.bar.as_mut() { b.set_reduce_motion(c.reduce_motion); }
                     }
-                    Key::BatteryPct | Key::AiUsage | Key::TrayIcons => {
+                    Key::BatteryPct | Key::AiUsage | Key::TraeUsage | Key::TrayIcons => {
                         let (o, on) = match k {
                             Key::BatteryPct => (menubar::BarOpt::BatteryPercent, c.battery_percent),
                             Key::AiUsage => (menubar::BarOpt::AiUsage, c.ai_usage),
+                            Key::TraeUsage => (menubar::BarOpt::TraeUsage, c.trae_usage),
                             _ => (menubar::BarOpt::TrayIcons, c.tray_icons),
                         };
                         if let Some(b) = self.bar.as_mut() {
@@ -462,6 +467,12 @@ impl App {
                         }
                         if k == Key::AiUsage && on && c.menu_bar {
                             ai_usage::start(c.claude_limit_5h, c.claude_usage_oauth, || {});
+                        }
+                        if k == Key::TraeUsage {
+                            trae_usage::set_enabled(on);
+                            if on && c.menu_bar {
+                                trae_usage::start(c.pinned.clone());
+                            }
                         }
                     }
                     _ => {}
@@ -610,10 +621,17 @@ impl App {
                         let c = self.dock.update_config(|c| match o {
                             menubar::BarOpt::BatteryPercent => c.battery_percent = on,
                             menubar::BarOpt::AiUsage => c.ai_usage = on,
+                            menubar::BarOpt::TraeUsage => c.trae_usage = on,
                             menubar::BarOpt::TrayIcons => c.tray_icons = on,
                         });
                         if o == menubar::BarOpt::AiUsage && on {
                             ai_usage::start(c.claude_limit_5h, c.claude_usage_oauth, || {});
+                        }
+                        if o == menubar::BarOpt::TraeUsage {
+                            trae_usage::set_enabled(on);
+                            if on {
+                                trae_usage::start(c.pinned.clone());
+                            }
                         }
                     }
                     Some(menubar::BarAct::Flyout(kind, _, r)) => self.toggle_flyout(kind, r),
@@ -910,13 +928,18 @@ Copy macdock.exe to a normal folder (for example %LOCALAPPDATA%\\Programs\\MacDo
     dropfiles::register(hwnd);
     let genie = cfg.genie.then(genie::Genie::new);
     let bar = cfg.menu_bar.then(|| {
-        let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.battery_percent);
+        let mut b = menubar::MenuBar::new(menubar::create_window(), cfg.tray_icons, cfg.ai_usage, cfg.trae_usage, cfg.battery_percent);
         b.set_solid_option(cfg.menu_bar_solid);
         b.set_reduce_motion(cfg.reduce_motion);
         b
     });
     if cfg.menu_bar && cfg.ai_usage {
         ai_usage::start(cfg.claude_limit_5h, cfg.claude_usage_oauth, || {});
+    }
+    if cfg.menu_bar && cfg.trae_usage {
+        trae_usage::start(cfg.pinned.clone());
+    } else {
+        trae_usage::set_enabled(false);
     }
     let want_widgets = cfg.desktop_widgets;
     let want_switcher = cfg.app_switcher;

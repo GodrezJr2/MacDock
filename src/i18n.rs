@@ -75,6 +75,22 @@ pub fn fill(template: &str, v: &str) -> String {
 
 fn id(s: &str) -> Option<&'static str> {
     Some(match s {
+        "Trae Usage" => "Pemakaian Trae",
+        "Show Trae Usage" => "Tampilkan Pemakaian Trae",
+        "Trae usage in the menu bar" => "Pemakaian Trae di bilah menu",
+        "Enterprise seat" => "Kursi Enterprise",
+        "Enterprise console" => "Konsol Enterprise",
+        "Seat quota used" => "Kuota kursi terpakai",
+        "Model usage" => "Pemakaian model",
+        "No model usage in this billing period." => "Belum ada pemakaian model pada periode tagihan ini.",
+        "of ¥{}" => "dari ¥{}",
+        "Note: {}" => "Catatan: {}",
+        "Reading Trae quota…" => "Membaca kuota Trae…",
+        "Refresh" => "Muat ulang",
+        "Refreshing…" => "Menyegarkan…",
+        "Open Trae" => "Buka Trae",
+        "no Trae login token in storage" => "Token login Trae tidak ditemukan; masuk ke Trae dulu",
+        "login expired; open Trae to renew it" => "Login kedaluwarsa; buka Trae untuk menyegarkan",
         // Control Center pages (0.8)
         "Efficiency" => "Efisiensi",
         "Balanced" => "Seimbang",
@@ -363,6 +379,22 @@ fn id(s: &str) -> Option<&'static str> {
 
 fn zh(s: &str) -> Option<&'static str> {
     Some(match s {
+        "Trae Usage" => "Trae 用量",
+        "Show Trae Usage" => "显示 Trae 用量",
+        "Trae usage in the menu bar" => "在菜单栏显示 Trae 用量",
+        "Enterprise seat" => "企业版席位",
+        "Enterprise console" => "企业控制台",
+        "Seat quota used" => "席位已用额度",
+        "Model usage" => "模型用量",
+        "No model usage in this billing period." => "本计费周期暂无模型用量。",
+        "of ¥{}" => "总额 ¥{}",
+        "Note: {}" => "提示：{}",
+        "Reading Trae quota…" => "正在读取 Trae 额度…",
+        "Refresh" => "刷新",
+        "Refreshing…" => "刷新中…",
+        "Open Trae" => "打开 Trae",
+        "no Trae login token in storage" => "未找到 Trae 登录令牌，请先登录 Trae",
+        "login expired; open Trae to renew it" => "登录已过期，请打开 Trae 重新登录",
         // Control Center pages (0.8)
         "Output" => "输出",
         "No output devices" => "没有输出设备",

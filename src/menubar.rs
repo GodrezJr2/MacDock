@@ -77,6 +77,7 @@ pub enum BarAct {
 pub enum BarOpt {
     BatteryPercent,
     AiUsage,
+    TraeUsage,
     TrayIcons,
 }
 
@@ -84,6 +85,7 @@ pub enum BarOpt {
 pub enum Extra {
     Tray,
     Ai,
+    Trae,
     Battery,
     Wifi,
     ControlCenter,
@@ -112,6 +114,7 @@ enum Item {
     Menu(&'static str),
     Chevron,
     Ai,
+    Trae,
     Battery,
     Net,
     Apps,
@@ -438,12 +441,17 @@ pub struct MenuBar {
     over_app: bool,
     tray: bool,
     ai: bool,
+    trae: bool,
+    trae_avail: bool,
+    trae_gen: u64,
+    trae_label: String,
     battery_pct: bool,
     ai_gen: u64,
     ai_label: String,
     ai_pct: Option<f64>,
     ai_available: bool,
     ai_active: bool,
+    ai_codex: bool, // the AI item is driven by Codex: draw the Codex logo instead of the ring
     surface: Option<Surface>,
     dark_text: bool, // the wallpaper behind the bar is bright, so the content is drawn black
     slots: Vec<Slot>,
@@ -467,14 +475,15 @@ pub struct MenuBar {
 }
 
 impl MenuBar {
-    pub fn new(hwnd: HWND, tray: bool, ai: bool, battery_pct: bool) -> MenuBar {
+    pub fn new(hwnd: HWND, tray: bool, ai: bool, trae: bool, battery_pct: bool) -> MenuBar {
         let (sw, sh, dpi) = crate::dock::primary_screen();
         let b = power();
         let n = read_net();
         watch_net();
         MenuBar {
             hwnd, shell: Shell::default(), dpi, screen_w: sw, screen_h: sh, appbar: false, hidden: false, over_app: false, tray, battery_pct,
-            ai, ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false,
+            ai, trae, trae_avail: crate::trae_usage::installed(), trae_gen: u64::MAX, trae_label: String::new(),
+            ai_gen: u64::MAX, ai_label: String::new(), ai_pct: None, ai_available: false, ai_active: false, ai_codex: false,
             surface: None, dark_text: false, slots: Vec::new(), hover: None, open: None, target: HWND::default(),
             app_name: "File Explorer".into(), names: HashMap::new(), clock: clock_text(), update: false, battery: b, net: n,
             tracking: false, dirty: true, auto_hide_dock: false,
@@ -658,6 +667,9 @@ impl MenuBar {
         if self.ai {
             self.read_ai();
         }
+        if self.trae {
+            self.read_trae();
+        }
         if let Some(n) = net_now().filter(|n| *n != self.net) {
             self.net = n;
             self.dirty = true;
@@ -680,11 +692,29 @@ impl MenuBar {
             pct.map(|p| format!("{p:.0}%")).unwrap_or_default()
         };
         let available = s.providers().next().is_some();
-        if label != self.ai_label || pct != self.ai_pct || available != self.ai_available || rate.is_some() != self.ai_active {
+        let codex = s.codex_leads();
+        if label != self.ai_label || pct != self.ai_pct || available != self.ai_available || rate.is_some() != self.ai_active || codex != self.ai_codex {
             self.ai_label = label;
             self.ai_pct = pct;
             self.ai_available = available;
             self.ai_active = rate.is_some();
+            self.ai_codex = codex;
+            self.dirty = true;
+        }
+    }
+
+    /// Pick up Trae's seat quota: logo + percentage used, or "…" while the first fetch runs.
+    fn read_trae(&mut self) {
+        let avail = crate::trae_usage::installed();
+        let g = crate::trae_usage::generation();
+        if g == self.trae_gen && avail == self.trae_avail {
+            return;
+        }
+        self.trae_gen = g;
+        self.trae_avail = avail;
+        let label = crate::trae_usage::summary().filter(|s| s.has_data).map(|s| s.bar_label()).unwrap_or_else(|| "…".into());
+        if label != self.trae_label {
+            self.trae_label = label;
             self.dirty = true;
         }
     }
@@ -828,6 +858,7 @@ impl MenuBar {
         let f = match o {
             BarOpt::BatteryPercent => &mut self.battery_pct,
             BarOpt::AiUsage => &mut self.ai,
+            BarOpt::TraeUsage => &mut self.trae,
             BarOpt::TrayIcons => &mut self.tray,
         };
         if *f == on {
@@ -837,6 +868,9 @@ impl MenuBar {
         if o == BarOpt::AiUsage && on {
             self.ai_gen = u64::MAX;
         }
+        if o == BarOpt::TraeUsage {
+            self.trae_gen = u64::MAX;
+        }
         self.dirty = true;
         self.render();
     }
@@ -845,7 +879,7 @@ impl MenuBar {
     pub fn set_open_extra(&mut self, e: Option<Extra>) {
         let want = e.and_then(|e| {
             self.slots.iter().position(|s| {
-                matches!((s.item, e), (Item::Chevron, Extra::Tray) | (Item::Ai, Extra::Ai) | (Item::Battery, Extra::Battery) | (Item::Net, Extra::Wifi) | (Item::Cc, Extra::ControlCenter) | (Item::Clock, Extra::Calendar) | (Item::Apps, Extra::Launchpad) | (Item::Search, Extra::Spotlight))
+                matches!((s.item, e), (Item::Chevron, Extra::Tray) | (Item::Ai, Extra::Ai) | (Item::Trae, Extra::Trae) | (Item::Battery, Extra::Battery) | (Item::Net, Extra::Wifi) | (Item::Cc, Extra::ControlCenter) | (Item::Clock, Extra::Calendar) | (Item::Apps, Extra::Launchpad) | (Item::Search, Extra::Spotlight))
             })
         });
         if want != self.open {
@@ -860,6 +894,7 @@ impl MenuBar {
         let item = match e {
             Extra::Tray => Item::Chevron,
             Extra::Ai => Item::Ai,
+            Extra::Trae => Item::Trae,
             Extra::Battery => Item::Battery,
             Extra::Wifi => Item::Net,
             Extra::ControlCenter => Item::Cc,
@@ -891,6 +926,7 @@ impl MenuBar {
             Item::Logo | Item::App | Item::Menu(_) => return self.show_menu(i),
             Item::Chevron => return Some(BarAct::Flyout(Extra::Tray, l, r)),
             Item::Ai => return Some(BarAct::Flyout(Extra::Ai, l, r)),
+            Item::Trae => return Some(BarAct::Flyout(Extra::Trae, l, r)),
             Item::Battery => return Some(BarAct::Flyout(Extra::Battery, l, r)),
             Item::Net => return Some(BarAct::Flyout(Extra::Wifi, l, r)),
             Item::Cc => return Some(BarAct::Flyout(Extra::ControlCenter, l, r)),
@@ -1009,6 +1045,7 @@ impl MenuBar {
             (Entry::Sep, Do::None),
             (Entry::item("Show Battery Percentage").checked(self.battery_pct), Do::Opt(BarOpt::BatteryPercent)),
             (Entry::item("Show AI Usage").checked(self.ai), Do::Opt(BarOpt::AiUsage)),
+            (Entry::item("Show Trae Usage").checked(self.trae), Do::Opt(BarOpt::TraeUsage)),
             (Entry::item("Show Tray Icons").checked(self.tray), Do::Opt(BarOpt::TrayIcons)),
             (Entry::Sep, Do::None),
             (Entry::item("Automatically Hide Dock").checked(self.auto_hide_dock), Do::AutoHide),
@@ -1087,12 +1124,16 @@ impl MenuBar {
                 let f = match o {
                     BarOpt::BatteryPercent => &mut self.battery_pct,
                     BarOpt::AiUsage => &mut self.ai,
+                    BarOpt::TraeUsage => &mut self.trae,
                     BarOpt::TrayIcons => &mut self.tray,
                 };
                 *f = !*f;
                 let on = *f;
                 if o == BarOpt::AiUsage && on {
                     self.ai_gen = u64::MAX; // read the summary again on the next tick
+                }
+                if o == BarOpt::TraeUsage {
+                    self.trae_gen = u64::MAX;
                 }
                 self.dirty = true;
                 self.render();
@@ -1210,7 +1251,11 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             Item::App => self.text_w(self.display_app_name(), self.font(600)),
             Item::Menu(m) => self.text_w(crate::i18n::t(m), self.font(400)),
             Item::Chevron => self.text_w("\u{E70E}", self.glyph_font(11.0)),
-            Item::Ai => 14.0 + if self.ai_label.is_empty() { 0.0 } else { 5.0 + self.text_w(&self.ai_label, self.font(400)) },
+            Item::Ai => {
+                let mark = if self.ai_codex { 18.0 } else { 14.0 };
+                mark + if self.ai_label.is_empty() { 0.0 } else { 5.0 + self.text_w(&self.ai_label, self.font(400)) }
+            }
+            Item::Trae => 18.0 + if self.trae_label.is_empty() { 0.0 } else { 5.0 + self.text_w(&self.trae_label, self.font(400)) },
             Item::Battery => {
                 let t = self.battery_text();
                 if t.is_empty() { 26.0 } else { self.text_w(&t, self.font(400)) + 6.0 + 26.0 }
@@ -1237,6 +1282,9 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
         }
         if self.ai && self.ai_available {
             right.push(Item::Ai);
+        }
+        if self.trae && self.trae_avail {
+            right.push(Item::Trae);
         }
         if self.battery.is_some() {
             right.push(Item::Battery);
@@ -1315,9 +1363,22 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
                 Item::Menu(m) => self.draw_text(&mut content, crate::i18n::t(m), self.font(400), cx, mid),
                 Item::Chevron => self.draw_text(&mut content, "\u{E70E}", self.glyph_font(11.0), cx, mid),
                 Item::Ai => {
-                    draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_active);
-                    if !self.ai_label.is_empty() {
-                        self.draw_text(&mut content, &self.ai_label, self.font(400), cx + 19.0 * dpi, mid);
+                    if self.ai_codex {
+                        draw_codex_logo(&mut content, cx, mid, 18.0 * dpi);
+                        if !self.ai_label.is_empty() {
+                            self.draw_text(&mut content, &self.ai_label, self.font(400), cx + 23.0 * dpi, mid);
+                        }
+                    } else {
+                        draw_ai_ring(&mut content, cx + 7.0 * dpi, mid, 6.0 * dpi, dpi, self.ai_pct, self.ai_active);
+                        if !self.ai_label.is_empty() {
+                            self.draw_text(&mut content, &self.ai_label, self.font(400), cx + 19.0 * dpi, mid);
+                        }
+                    }
+                }
+                Item::Trae => {
+                    // logo is drawn after the light-wallpaper recolour below so its white tile is not turned black
+                    if !self.trae_label.is_empty() {
+                        self.draw_text(&mut content, &self.trae_label, self.font(400), cx + 23.0 * dpi, mid);
                     }
                 }
                 Item::Battery => {
@@ -1363,6 +1424,15 @@ Open the release page to update by hand?", "安装 MacDock {v} 失败：{e}。
             }
             gfx::blur(&mut shadow, 2.0 * dpi);
             pm.draw_pixmap(0, (0.5 * dpi).round() as i32, shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        if let Some(logo) = crate::trae_usage::logo() {
+            for s in self.slots.iter().filter(|s| s.item == Item::Trae) {
+                let x = (s.x + PAD_X) as f32 * dpi;
+                let side = 18.0 * dpi;
+                let tf = Transform::from_scale(side / logo.width() as f32, side / logo.height() as f32).post_translate(x, (H as f32 / 2.0) * dpi - side / 2.0);
+                let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+                content.draw_pixmap(0, 0, (&*logo).as_ref(), &paint, tf, None);
+            }
         }
         pm.draw_pixmap(0, 0, content.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         if let Some(sf) = self.surface.as_mut() {
@@ -1578,6 +1648,34 @@ pub fn draw_wifi_slashed(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
+/// Codex's mark (24-unit viewBox, pre-flattened): the cloud outline with the `>_` prompt cut out by even-odd.
+const CODEX_LOGO: &[&[(f32, f32)]] = &[
+    &[(8.086, 0.457), (8.821, 0.208), (9.582, 0.055), (10.357, -0.001), (11.380, 0.076), (11.867, 0.172), (12.339, 0.307), (12.798, 0.480), (13.244, 0.693), (13.887, 1.084), (14.746, 1.770), (15.328, 1.663), (15.849, 1.599), (16.620, 1.586), (17.128, 1.631), (17.630, 1.721), (18.128, 1.854), (18.620, 2.032), (19.331, 2.379), (19.804, 2.677), (20.241, 3.009), (20.828, 3.570), (21.175, 3.987), (21.628, 4.676), (21.999, 5.441), (22.182, 5.956), (22.359, 6.749), (22.420, 7.567), (22.389, 8.389), (22.240, 9.281), (22.280, 9.353), (22.823, 9.986), (23.272, 10.688), (23.619, 11.445), (23.858, 12.244), (23.921, 12.598), (23.992, 13.294), (23.979, 14.138), (23.851, 14.955), (23.609, 15.744), (23.333, 16.356), (22.886, 17.096), (22.493, 17.604), (21.869, 18.222), (21.161, 18.744), (20.386, 19.158), (19.493, 19.493), (19.152, 20.345), (18.783, 21.076), (18.350, 21.695), (17.862, 22.238), (17.326, 22.713), (16.746, 23.117), (16.127, 23.448), (15.471, 23.703), (14.958, 23.844), (14.607, 23.913), (13.886, 23.992), (13.221, 23.992), (12.362, 23.887), (11.542, 23.662), (10.759, 23.316), (10.013, 22.850), (9.240, 22.229), (8.580, 22.366), (7.978, 22.414), (7.562, 22.417), (6.669, 22.342), (5.797, 22.133), (4.967, 21.795), (4.162, 21.315), (3.441, 20.716), (2.821, 20.014), (2.524, 19.615), (2.270, 19.193), (1.994, 18.563), (1.775, 17.910), (1.625, 17.151), (1.571, 16.379), (1.616, 15.607), (1.766, 14.772), (1.163, 14.044), (0.699, 13.305), (0.349, 12.506), (0.120, 11.725), (0.016, 10.917), (0.005, 10.201), (0.068, 9.488), (0.204, 8.785), (0.293, 8.510), (0.500, 7.984), (0.883, 7.250), (1.186, 6.799), (1.712, 6.178), (2.325, 5.624), (2.990, 5.159), (3.583, 4.854), (4.499, 4.518), (4.801, 3.698), (5.171, 2.976), (5.635, 2.310), (5.896, 2.003), (6.458, 1.454), (6.913, 1.099), (7.564, 0.700)],
+    &[(7.282, 8.307), (7.065, 8.057), (6.769, 7.910), (6.438, 7.886), (6.125, 7.992), (5.875, 8.209), (5.727, 8.505), (5.704, 8.835), (5.809, 9.149), (7.503, 12.114), (5.815, 14.962), (5.719, 15.270), (5.745, 15.591), (5.890, 15.880), (6.131, 16.094), (6.434, 16.202), (6.757, 16.190), (7.051, 16.058), (7.275, 15.826), (9.215, 12.554), (9.319, 12.276), (9.322, 11.979), (9.222, 11.700)],
+    &[(12.728, 14.547), (12.378, 14.646), (12.101, 14.882), (11.949, 15.213), (11.949, 15.576), (12.101, 15.907), (12.378, 16.143), (12.728, 16.242), (17.576, 16.242), (17.929, 16.146), (18.209, 15.909), (18.364, 15.577), (18.364, 15.211), (18.209, 14.879), (17.929, 14.642), (17.576, 14.546)],
+];
+
+fn draw_codex_logo(pm: &mut Pixmap, x: f32, mid: f32, slot: f32) {
+    let side = slot * 17.0 / 18.0;
+    let s = side / 24.0;
+    let (ox, oy) = (x + (slot - side) / 2.0, mid - side / 2.0);
+    let mut pb = PathBuilder::new();
+    for sub in CODEX_LOGO {
+        for (i, &(px, py)) in sub.iter().enumerate() {
+            let (dx, dy) = (ox + px * s, oy + py * s);
+            if i == 0 {
+                pb.move_to(dx, dy);
+            } else {
+                pb.line_to(dx, dy);
+            }
+        }
+        pb.close();
+    }
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &white(255), FillRule::EvenOdd, Transform::identity(), None);
+    }
+}
+
 /// AI usage: a ring filled to the worst limit's percentage (colour by level), a dot in the middle while tokens burn.
 fn draw_ai_ring(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, dpi: f32, pct: Option<f64>, live: bool) {
     let sw = 1.9 * dpi;
@@ -1673,6 +1771,33 @@ pub fn draw_battery(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, pct: u8, pl
 #[cfg(test)]
 mod net_icon_tests {
     use super::*;
+
+    #[test]
+    fn codex_logo_is_solid_with_the_prompt_cut_out() {
+        let mut pm = Pixmap::new(64, 64).unwrap();
+        draw_codex_logo(&mut pm, 0.0, 32.0, 64.0);
+        let alpha = |x: u32, y: u32| pm.pixels()[(y * 64 + x) as usize].alpha();
+        assert!(alpha(32, 8) > 200); // cloud body
+        assert!(alpha(21, 32) < 32); // inside the chevron
+        assert!(alpha(40, 41) < 32); // inside the underscore
+    }
+
+    /// The Codex mark at menu-bar size on a dark strip, to target/codex_logo.png
+    /// (cargo test codex_logo_snapshot -- --ignored).
+    #[test]
+    #[ignore]
+    fn codex_logo_snapshot() {
+        let (w, h) = (260u32, 100u32);
+        let mut pm = Pixmap::new(w, h).unwrap();
+        pm.fill(Color::from_rgba8(40, 44, 52, 255));
+        draw_codex_logo(&mut pm, 12.0, 50.0, 72.0);
+        draw_codex_logo(&mut pm, 110.0, 50.0, 18.0);
+        draw_codex_logo(&mut pm, 140.0, 50.0, 27.0);
+        draw_codex_logo(&mut pm, 180.0, 50.0, 36.0);
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let path = format!(r"{}/target/codex_logo.png", env!("CARGO_MANIFEST_DIR"));
+        assert!(crate::gfx::save_png(&path, w, h, pm.data()));
+    }
 
     /// The network icon states side by side on a dark strip, to target/net_icons.png
     /// (cargo test net_icons_snapshot -- --ignored).
