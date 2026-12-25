@@ -63,7 +63,7 @@ Same laptop, same wallpaper, a minute apart.
 - Running dots, hover labels and red **unread badges**
 - Drag to reorder, drag out to remove, right-click for windows, Keep in Dock, Show in Explorer and Quit
 - **Auto-hide**, and icons shrink once the dock reaches the screen edges
-- Icons sit on macOS-style squircle tiles; right-click → **Change Icon…** picks your own image
+- Icons sit on macOS-style squircle tiles (the same switch tiles the Apps window and Launchpad icons); right-click → **Change Icon…** picks your own image
 - **Drop files** on an app icon to open them with it, or on the Trash to recycle them
 - **Recent apps** (the last 3 you quit) after a divider, and a **Downloads stack** next to the Trash
 

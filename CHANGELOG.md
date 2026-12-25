@@ -7,6 +7,9 @@ Each release on GitHub uses its section from this file as its notes.
 ## [Unreleased]
 
 ### Added
+- Appearance: **Icons on rounded tiles** now also puts the app icons in the Apps window and the classic Launchpad
+  on the same squircle tiles as the dock (grid, recents, search results, folder previews, the folder panel and
+  the drag icon). Spotlight keeps raw icons.
 - Menu bar: a keyboard language indicator sits just before the clock (for example `en` or `gr`), follows the
   foreground app's layout, and opens a drop-down of every installed keyboard layout; choosing one switches the
   input language.

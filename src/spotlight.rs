@@ -713,7 +713,7 @@ mod tests {
     use super::*;
 
     fn spot(names: &[&str]) -> Spotlight {
-        let list = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None }).collect();
+        let list = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None, tiled: None }).collect();
         let mut s = Spotlight::empty(list, false);
         s.filter();
         s

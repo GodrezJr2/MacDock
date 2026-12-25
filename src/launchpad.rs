@@ -26,9 +26,16 @@ pub(crate) struct App {
     /// shell:AppsFolder\<id>, what launching and pinning use
     pub(crate) spec: String,
     pub(crate) icon: Option<Arc<Pixmap>>,
+    /// the same icon on a squircle tile, for the drawer's "Icons on rounded tiles" setting
+    pub(crate) tiled: Option<Arc<Pixmap>>,
 }
 
 impl App {
+    /// The icon to draw: the tiled version when the setting is on, else the raw shell icon.
+    pub(crate) fn icon_for(&self, tiles: bool) -> Option<&Arc<Pixmap>> {
+        if tiles { self.tiled.as_ref().or(self.icon.as_ref()) } else { self.icon.as_ref() }
+    }
+
     pub(crate) fn search_rank(&self, query: &str) -> Option<u8> {
         let original = rank(&self.name.to_lowercase(), query);
         if self.spec == "macdock:settings" {
@@ -179,17 +186,24 @@ fn enumerate() -> Vec<(String, String)> {
     out
 }
 
+/// The raw shell icon and the same icon on a squircle tile, made once on the catalog worker.
+fn icon_pair(spec: &str) -> (Option<Arc<Pixmap>>, Option<Arc<Pixmap>>) {
+    let pm = if spec == "macdock:settings" {
+        std::env::current_exe().ok().and_then(|e| crate::shell::icon(&e.to_string_lossy(), ICON_PX))
+    } else {
+        crate::shell::icon(spec, ICON_PX)
+    };
+    let tiled = pm.as_ref().and_then(|p| crate::tile::make(p, ICON_PX)).map(Arc::new);
+    (pm.map(Arc::new), tiled)
+}
+
 /// Re-read the app list (keeping icons already loaded), then fill in missing icons a few at a time.
 /// Test aid: fill the catalog with the real app list and icons, on this thread.
 #[cfg(test)]
 pub(crate) fn load_now() {
     let apps = enumerate().into_iter().map(|(name, spec)| {
-        let pm = if spec == "macdock:settings" {
-            std::env::current_exe().ok().and_then(|e| crate::shell::icon(&e.to_string_lossy(), ICON_PX))
-        } else {
-            crate::shell::icon(&spec, ICON_PX)
-        };
-        App { icon: pm.map(Arc::new), name, spec }
+        let (icon, tiled) = icon_pair(&spec);
+        App { icon, tiled, name, spec }
     }).collect();
     *CATALOG.lock().unwrap() = apps;
 }
@@ -205,21 +219,24 @@ pub(crate) fn refresh() {
         let list = enumerate();
         {
             let mut cat = CATALOG.lock().unwrap();
-            let old: std::collections::HashMap<String, Option<Arc<Pixmap>>> = cat.drain(..).map(|a| (a.spec, a.icon)).collect();
-            *cat = list.into_iter().map(|(name, spec)| App { icon: old.get(&spec).cloned().flatten(), name, spec }).collect();
+            let old: std::collections::HashMap<String, (Option<Arc<Pixmap>>, Option<Arc<Pixmap>>)> =
+                cat.drain(..).map(|a| (a.spec, (a.icon, a.tiled))).collect();
+            *cat = list
+                .into_iter()
+                .map(|(name, spec)| {
+                    let (icon, tiled) = old.get(&spec).cloned().unwrap_or((None, None));
+                    App { icon, tiled, name, spec }
+                })
+                .collect();
         }
         notify();
         let todo: Vec<String> = CATALOG.lock().unwrap().iter().filter(|a| a.icon.is_none()).map(|a| a.spec.clone()).collect();
         for (i, spec) in todo.iter().enumerate() {
-            let pm = if spec == "macdock:settings" {
-                std::env::current_exe().ok().and_then(|e| crate::shell::icon(&e.to_string_lossy(), ICON_PX))
-            } else {
-                crate::shell::icon(spec, ICON_PX)
-            };
-            if let Some(pm) = pm {
-                let pm = Arc::new(pm);
+            let (icon, tiled) = icon_pair(spec);
+            if icon.is_some() {
                 if let Some(a) = CATALOG.lock().unwrap().iter_mut().find(|a| &a.spec == spec) {
-                    a.icon = Some(pm);
+                    a.icon = icon;
+                    a.tiled = tiled;
                 }
             }
             if i % 14 == 13 {
@@ -262,6 +279,8 @@ pub struct Launchpad {
     screen: (f32, f32),
     last_tick: Option<std::time::Instant>,
     motion: bool,
+    /// draw app icons on squircle tiles (Settings → Icons on rounded tiles)
+    tiles: bool,
     /// the search field takes the typing (clicked or typed into); `focus_t` follows it, 0 -> 1
     focus: bool,
     focus_t: f32,
@@ -287,17 +306,17 @@ struct Swipe {
 }
 
 impl Launchpad {
-    pub fn new(motion: bool) -> Launchpad {
-        let mut l = Launchpad::empty(Vec::new(), motion);
+    pub fn new(motion: bool, tiles: bool) -> Launchpad {
+        let mut l = Launchpad::empty(Vec::new(), motion, tiles);
         l.pick_up();
         refresh();
         l
     }
 
-    fn empty(apps: Vec<App>, motion: bool) -> Launchpad {
+    fn empty(apps: Vec<App>, motion: bool, tiles: bool) -> Launchpad {
         Launchpad {
             apps, query: String::new(), shown: Vec::new(), page: 0, sel: 0, wheel: 0, pos: 0.0, swipe: None,
-            screen: (1536.0, 864.0), last_tick: None, motion, focus: false, focus_t: 0.0,
+            screen: (1536.0, 864.0), last_tick: None, motion, tiles, focus: false, focus_t: 0.0,
             blink: std::time::Instant::now(), changed: None,
         }
     }
@@ -481,7 +500,7 @@ impl Launchpad {
                 ui.fill(ix - 10.0, iy - 8.0, icon + 20.0, icon + 20.0, 22.0, white(0x33));
             }
             let a = &self.apps[ai];
-            match &a.icon {
+            match a.icon_for(self.tiles) {
                 Some(img) => ui.image(img, ix, iy, icon, icon),
                 None => ui.fill(ix + icon * 0.08, iy + icon * 0.08, icon * 0.84, icon * 0.84, icon * 0.22, white(0x1F)),
             }
@@ -758,10 +777,24 @@ mod tests {
     use super::*;
 
     fn pad(names: &[&str]) -> Launchpad {
-        let apps = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None }).collect();
-        let mut l = Launchpad::empty(apps, false);
+        let apps = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None, tiled: None }).collect();
+        let mut l = Launchpad::empty(apps, false, false);
         l.filter();
         l
+    }
+
+    #[test]
+    fn icon_for_uses_tiles_only_when_asked() {
+        let solid = |size: u32| {
+            let mut p = Pixmap::new(size, size).unwrap();
+            p.fill(tiny_skia::Color::from_rgba8(128, 128, 128, 255));
+            Arc::new(p)
+        };
+        let app = App { name: "X".into(), spec: "x".into(), icon: Some(solid(2)), tiled: Some(solid(3)) };
+        assert_eq!(app.icon_for(false).unwrap().width(), 2);
+        assert_eq!(app.icon_for(true).unwrap().width(), 3);
+        let raw_only = App { tiled: None, ..app.clone() };
+        assert_eq!(raw_only.icon_for(true).unwrap().width(), 2);
     }
 
     #[test]
@@ -777,9 +810,9 @@ mod tests {
     #[test]
     fn settings_button_and_search_open_settings() {
         let mut l = Launchpad::empty(vec![
-            App { name: "MacDock Settings".into(), spec: "macdock:settings".into(), icon: None },
-            App { name: "Calculator".into(), spec: "shell:AppsFolder\\calc".into(), icon: None },
-        ], false);
+            App { name: "MacDock Settings".into(), spec: "macdock:settings".into(), icon: None, tiled: None },
+            App { name: "Calculator".into(), spec: "shell:AppsFolder\\calc".into(), icon: None, tiled: None },
+        ], false, false);
         l.filter();
 
         // 1. Click settings button directly
@@ -908,10 +941,13 @@ mod tests {
         }
         let apps: Vec<App> = enumerate()
             .into_iter()
-            .map(|(name, spec)| App { icon: crate::shell::icon(&spec, ICON_PX).map(Arc::new), name, spec })
+            .map(|(name, spec)| {
+                let (icon, tiled) = icon_pair(&spec);
+                App { icon, tiled, name, spec }
+            })
             .collect();
         assert!(apps.len() > 10, "only {} apps", apps.len());
-        let mut l = Launchpad::empty(apps, false);
+        let mut l = Launchpad::empty(apps, false, true);
         l.filter();
         let (w, h, px) = crate::flyout::snapshot_stage(&mut l, 1536.0, 864.0, 1.25);
         let path = format!(r"{}\target\launchpad.png", env!("CARGO_MANIFEST_DIR"));

@@ -334,9 +334,9 @@ impl App {
     fn all_apps(&self) -> Box<dyn flyout::Content> {
         let c = self.dock.config();
         if c.launchpad_style == "classic" {
-            Box::new(launchpad::Launchpad::new(!c.reduce_motion))
+            Box::new(launchpad::Launchpad::new(!c.reduce_motion, c.icon_tiles))
         } else {
-            Box::new(apps::Apps::new(!c.reduce_motion))
+            Box::new(apps::Apps::new(!c.reduce_motion, c.icon_tiles))
         }
     }
 

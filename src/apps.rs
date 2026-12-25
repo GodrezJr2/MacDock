@@ -194,11 +194,13 @@ pub struct Apps {
     changed: Option<Instant>,
     last_tick: Option<Instant>,
     motion: bool,
+    /// draw app icons on squircle tiles (Settings → Icons on rounded tiles)
+    tiles: bool,
 }
 
 impl Apps {
-    pub fn new(motion: bool) -> Apps {
-        let mut a = Apps::empty(Vec::new(), load_recents(), motion);
+    pub fn new(motion: bool, tiles: bool) -> Apps {
+        let mut a = Apps::empty(Vec::new(), load_recents(), motion, tiles);
         let (area, dpi) = crate::display::cursor_work_area();
         a.fit_work_area(area, dpi);
         a.pick_up();
@@ -206,14 +208,14 @@ impl Apps {
         a
     }
 
-    fn empty(apps: Vec<App>, recent_specs: Vec<String>, motion: bool) -> Apps {
+    fn empty(apps: Vec<App>, recent_specs: Vec<String>, motion: bool, tiles: bool) -> Apps {
         Apps {
             work_area: None, width: DEFAULT_W, height: DEFAULT_H, cols: COLS, dark: crate::sysctl::dark(), theme_checked: Instant::now(),
             apps, cat_of: Vec::new(), cats: Vec::new(), recent_specs, query: String::new(), cat: None, recent: Vec::new(),
             shown: Vec::new(), folders: Vec::new(), open_folder: None, folder_scroll: 0.0, drag: None,
             sel: 0, kb: false, scroll: 0.0, target: 0.0, max_scroll: 0.0, chip_scroll: 0.0,
             chip_max: 0.0, over_chips: false, touch: None, focus: true, focus_t: 1.0, blink: Instant::now(),
-            changed: None, last_tick: None, motion,
+            changed: None, last_tick: None, motion, tiles,
         }
     }
 
@@ -552,7 +554,7 @@ impl Apps {
                     let ix = x + (FCELL_W - FICON) / 2.0;
                     let iy = y + 6.0;
                     let a = &this.apps[ai];
-                    match &a.icon {
+                    match a.icon_for(this.tiles) {
                         Some(icon) => ui.image(icon, ix, iy, FICON, FICON),
                         None => ui.fill(ix + FICON * 0.08, iy + FICON * 0.08, FICON * 0.84, FICON * 0.84, FICON * 0.22, this.ink(0x1F)),
                     }
@@ -594,7 +596,7 @@ impl Apps {
         match cell {
             Cell::App(ai) => {
                 let a = &self.apps[ai];
-                match &a.icon {
+                match a.icon_for(self.tiles) {
                     Some(img) => ui.image(img, ix, iy, ICON, ICON),
                     None => ui.fill(ix + ICON * 0.08, iy + ICON * 0.08, ICON * 0.84, ICON * 0.84, ICON * 0.22, self.ink(0x1F)),
                 }
@@ -613,7 +615,7 @@ impl Apps {
                 for (k, &ai) in apps.iter().take(4).enumerate() {
                     let cx = ix + 5.0 + (k % 2) as f32 * (inner + gap);
                     let cy = iy + 5.0 + (k / 2) as f32 * (inner + gap);
-                    if let Some(icon) = &self.apps[ai].icon {
+                    if let Some(icon) = self.apps[ai].icon_for(self.tiles) {
                         ui.image(icon, cx, cy, inner, inner);
                     }
                 }
@@ -683,7 +685,7 @@ impl Apps {
                 let ix = d.pos.0 - ICON / 2.0;
                 let iy = d.pos.1 - ICON / 2.0;
                 ui.fill(ix + 1.0, iy + 4.0, ICON, ICON, ICON * 0.22, (0, 0, 0, 0x38));
-                match &app.icon {
+                match app.icon_for(self.tiles) {
                     Some(icon) => ui.image(icon, ix, iy, ICON, ICON),
                     None => ui.fill(ix, iy, ICON, ICON, ICON * 0.22, self.ink(0x28)),
                 }
@@ -1055,9 +1057,9 @@ mod tests {
     use super::*;
 
     fn apps(names: &[&str], recent: &[&str]) -> Apps {
-        let list = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None }).collect();
+        let list = names.iter().map(|n| App { name: n.to_string(), spec: format!("shell:AppsFolder\\{n}"), icon: None, tiled: None }).collect();
         let rec = recent.iter().map(|n| format!("shell:AppsFolder\\{n}")).collect();
-        let mut a = Apps::empty(list, rec, false);
+        let mut a = Apps::empty(list, rec, false, false);
         a.sort_out();
         a
     }
@@ -1175,7 +1177,7 @@ mod tests {
         crate::i18n::set(&cfg.language);
         crate::gfx::set_interface_font(&cfg.interface_font);
         crate::launchpad::load_now();
-        let mut a = Apps::empty(Vec::new(), load_recents(), false);
+        let mut a = Apps::empty(Vec::new(), load_recents(), false, true);
         let (area, dpi) = crate::display::cursor_work_area();
         a.fit_work_area(area, dpi);
         a.pick_up();
