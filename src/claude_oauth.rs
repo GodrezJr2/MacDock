@@ -80,11 +80,21 @@ pub(crate) fn get(host: &str, path: &str, headers: &str) -> Result<(u32, String)
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
+/// HTTPS POST with a request body. Returns (status, body).
+pub(crate) fn post(host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, String), String> {
+    let (status, body) = send("POST", host, path, headers, Some(body), 1 << 20)?;
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
 /// The same GET, the body as bytes and at most `limit` of them. Redirects (a GitHub release asset goes on to
 /// its CDN host) are followed by WinHTTP.
 pub(crate) fn get_bytes(host: &str, path: &str, headers: &str, limit: usize) -> Result<(u32, Vec<u8>), String> {
+    send("GET", host, path, headers, None, limit)
+}
+
+fn send(method: &str, host: &str, path: &str, headers: &str, body: Option<&[u8]>, limit: usize) -> Result<(u32, Vec<u8>), String> {
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (host_w, path_w) = (wide(host), wide(path));
+    let (verb_w, host_w, path_w) = (wide(method), wide(host), wide(path));
     let hdr: Vec<u16> = headers.encode_utf16().collect();
     unsafe {
         let s = H(WinHttpOpen(w!("MacDock"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
@@ -96,11 +106,15 @@ pub(crate) fn get_bytes(host: &str, path: &str, headers: &str, limit: usize) -> 
         if c.0.is_null() {
             return Err(crate::i18n::fmt!("can't reach {host}", "无法连接 {host}"));
         }
-        let r = H(WinHttpOpenRequest(c.0, w!("GET"), PCWSTR(path_w.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        let r = H(WinHttpOpenRequest(c.0, PCWSTR(verb_w.as_ptr()), PCWSTR(path_w.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
         if r.0.is_null() {
             return Err(crate::i18n::t("request failed").into());
         }
-        WinHttpSendRequest(r.0, Some(&hdr), None, 0, 0, 0).map_err(|_| crate::i18n::t("offline").to_string())?;
+        let (ptr, len) = match body {
+            Some(b) => (Some(b.as_ptr() as *const c_void), b.len() as u32),
+            None => (None, 0),
+        };
+        WinHttpSendRequest(r.0, Some(&hdr), ptr, len, len, 0).map_err(|_| crate::i18n::t("offline").to_string())?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(|_| crate::i18n::t("no answer").to_string())?;
         let mut status = 0u32;
         let mut len = 4u32;

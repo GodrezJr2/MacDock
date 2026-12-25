@@ -39,6 +39,7 @@ pub enum Key {
     BatteryPct,
     SecondaryDocks,
     AiUsage,
+    TraeUsage,
     ClaudeOAuth,
     TrayIcons,
     Genie,
@@ -227,6 +228,7 @@ pub fn apply(c: &mut Config, k: Key, v: f64) -> bool {
         Key::BatteryPct => Some(&mut c.battery_percent),
         Key::SecondaryDocks => Some(&mut c.secondary_docks),
         Key::AiUsage => Some(&mut c.ai_usage),
+        Key::TraeUsage => Some(&mut c.trae_usage),
         Key::ClaudeOAuth => Some(&mut c.claude_usage_oauth),
         Key::TrayIcons => Some(&mut c.tray_icons),
         Key::MenuBarSolid => Some(&mut c.menu_bar_solid),
@@ -376,6 +378,7 @@ fn pane_groups(p: usize, c: &Config) -> Vec<(&'static str, Vec<Row>)> {
                 bar.push(Row::Switch(Key::TrayIcons, "Tray icons in the menu bar"));
                 bar.push(Row::Switch(Key::AiUsage, "AI usage in the menu bar"));
                 if c.ai_usage { bar.push(Row::Switch(Key::ClaudeOAuth, "Claude limits from your Claude login")); }
+                bar.push(Row::Switch(Key::TraeUsage, "Trae usage in the menu bar"));
                 bar.push(Row::Switch(Key::MenuBarSolid, "Solid menu bar when a window is maximized"));
                 bar.push(Row::Switch(Key::MenuBarFullscreen, "Menu bar over full-screen apps"));
             }
@@ -700,6 +703,7 @@ fn value_of(c: &Config, k: Key) -> f64 {
         Key::BatteryPct => b(c.battery_percent),
         Key::SecondaryDocks => b(c.secondary_docks),
         Key::AiUsage => b(c.ai_usage),
+        Key::TraeUsage => b(c.trae_usage),
         Key::ClaudeOAuth => b(c.claude_usage_oauth),
         Key::TrayIcons => b(c.tray_icons),
         Key::MenuBarSolid => b(c.menu_bar_solid),
@@ -716,9 +720,9 @@ fn note_h(ui: &Ui, s: &str, w: f32) -> f32 {
     lines.len() as f32 * ui.line_h(11.5, 400) + 16.0
 }
 
-const ALL: [Key; 48] = [
+const ALL: [Key; 49] = [
     Key::IconSize, Key::Magnify, Key::AutoHide, Key::Recents, Key::WindowFan, Key::Downloads, Key::Batteries, Key::Tiles, Key::Badges,
-    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::ClaudeOAuth,
+    Key::HideTaskbar, Key::MenuBar, Key::Widgets, Key::Switcher, Key::ThisScreen, Key::PerWindow, Key::AltBacktick, Key::WinSpotlight, Key::SpotlightHotkey, Key::BatteryPct, Key::AiUsage, Key::TraeUsage, Key::ClaudeOAuth,
     Key::TrayIcons, Key::SecondaryDocks, Key::Genie, Key::GenieMs, Key::MagnifySpeed, Key::HideDelay, Key::HideSpeed, Key::ReduceMotion,
     Key::Language, Key::InterfaceFont, Key::LaunchpadStyle, Key::Seasonal, Key::Snow, Key::LiveGlass, Key::LaunchBounce, Key::BounceUntilOpened,
     Key::DockTint, Key::DockTintColor, Key::DockTintStrength, Key::DockGap, Key::DockPosition, Key::MenuBarSolid,

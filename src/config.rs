@@ -27,6 +27,8 @@ pub struct Config {
     pub menu_bar_solid: bool,
     /// Claude Code / Codex token burn and limits in the menu bar, read from their local logs.
     pub ai_usage: bool,
+    /// Trae CN enterprise seat spend and quota in the menu bar (with the Trae logo), queried with Trae's local login.
+    pub trae_usage: bool,
     /// Tokens per 5-hour Claude block that count as 100% (Claude Code logs no limit itself). None = no %.
     pub claude_limit_5h: Option<u64>,
     /// Ask Anthropic's usage endpoint (with Claude Code's own login) for Claude's real 5-hour / weekly limits.
@@ -329,6 +331,7 @@ impl Default for Config {
             tray_icons: true,
             menu_bar_solid: false,
             ai_usage: true,
+            trae_usage: false,
             claude_limit_5h: None,
             claude_usage_oauth: false,
             icon_overrides: Map::new(),
@@ -412,6 +415,7 @@ impl Config {
         b("TrayIcons", &mut c.tray_icons);
         b("MenuBarSolidWhenMaximized", &mut c.menu_bar_solid);
         b("AiUsage", &mut c.ai_usage);
+        b("TraeUsage", &mut c.trae_usage);
         b("ClaudeUsageOAuth", &mut c.claude_usage_oauth);
         b("ShowRecents", &mut c.show_recents);
         b("UpdateCheck", &mut c.update_check);
@@ -537,6 +541,7 @@ impl Config {
             "Badges": self.badges,
             "TrayIcons": self.tray_icons,
             "AiUsage": self.ai_usage,
+            "TraeUsage": self.trae_usage,
             "ClaudeLimit5h": self.claude_limit_5h,
             "ClaudeUsageOAuth": self.claude_usage_oauth,
             "IconOverrides": self.icon_overrides,
@@ -638,6 +643,16 @@ pub fn save_key(key: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trae_usage_defaults_off_and_round_trips() {
+        let old = Config::from_value(Some(json!({ "AppsInDock": true }))).unwrap();
+        assert!(!old.trae_usage);
+        assert_eq!(old.to_value()["TraeUsage"], Value::Bool(false));
+        let on = Config::from_value(Some(json!({ "TraeUsage": true }))).unwrap();
+        assert!(on.trae_usage);
+        assert!(Config::from_value(Some(on.to_value())).unwrap().trae_usage);
+    }
 
     #[test]
     fn spotlight_hotkey_and_alt_backtick_round_trip() {

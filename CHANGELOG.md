@@ -6,6 +6,14 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- Optional Trae CN enterprise seat usage in the menu bar (`TraeUsage`, off by default):
+  the Trae logo and percentage used sit beside a drop-down card showing the exact spent ¥ of the seat quota,
+  progress bar, billing period and reset countdown, and per-model spend with token counts. Reads the login token
+  from Trae's local `storage.json` (decrypted locally, never refreshed or sent outside `*.trae.cn`); polls every 2 minutes.
+- The menu bar's AI usage item shows the Codex logo instead of the ring while Codex holds the highest (or only) limit;
+  Claude's ring stays as the fallback when Claude leads.
+
 ## [0.8.5] - 2026-12-19
 
 ### Fixed
