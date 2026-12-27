@@ -837,6 +837,105 @@ pub fn close(h: HWND) {
     }
 }
 
+/// An exe Force Quit must leave alone: Windows' own (explorer.exe, ApplicationFrameHost.exe) and this one.
+fn force_quit_refused(exe: &str, windir: &str, own: &str) -> bool {
+    let (e, w) = (exe.to_lowercase(), windir.trim_end_matches('\\').to_lowercase());
+    !e.contains('\\') || e.starts_with(&format!("{w}\\")) || eq_ic(exe, own)
+}
+
+/// The processes of `exe` while it has no app window left: it closed to the tray. Empty while any window of the
+/// same exe is open, also under another dock icon (a web app and its browser share one).
+fn background_pids(exe: &str) -> Vec<u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let own = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if force_quit_refused(exe, &std::env::var("WINDIR").unwrap_or("C:\\Windows".into()), &own) {
+        return Vec::new();
+    }
+    let mut sh = Shell::default();
+    let name = exe.rsplit('\\').next().unwrap_or(exe);
+    let mut pids = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return pids };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            // the name first: it is in the snapshot, the full path needs the process opened
+            if eq_ic(&from_wide(&e.szExeFile), name) && sh.process_info(e.th32ProcessID).0.is_some_and(|p| eq_ic(&p, exe)) {
+                pids.push(e.th32ProcessID);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    if !pids.is_empty() && (sh.app_windows().iter().any(|w| w.exe.as_deref().is_some_and(|x| eq_ic(x, exe))) || any_window(&pids)) {
+        pids.clear();
+    }
+    pids
+}
+
+/// Whether one of the processes shows a titled window. Cloaked ones count: app_windows leaves out what is on
+/// another virtual desktop, and an app with a window there has not closed to the tray.
+fn any_window(pids: &[u32]) -> bool {
+    struct S<'a> {
+        pids: &'a [u32],
+        found: bool,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::Win32::Foundation::BOOL {
+        let s = &mut *(lp.0 as *mut S);
+        if IsWindowVisible(h).as_bool()
+            && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            && s.pids.contains(&window_pid(h))
+            && GetWindowTextLengthW(h) > 0
+        {
+            s.found = true;
+        }
+        (!s.found).into()
+    }
+    let mut s = S { pids, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut S as isize));
+    }
+    s.found
+}
+
+pub fn runs_in_background(exe: &str) -> bool {
+    !background_pids(exe).is_empty()
+}
+
+/// End an app that closed to the tray. Looks its processes up again, so a window opened meanwhile stops it.
+pub fn force_quit(exe: &str) {
+    use windows::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+    for pid in background_pids(exe) {
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(h, 1);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod force_quit_tests {
+    use super::force_quit_refused;
+
+    #[test]
+    fn windows_own_programs_are_refused() {
+        let refused = |e: &str| force_quit_refused(e, r"C:\Windows", r"D:\Apps\macdock.exe");
+        assert!(refused(r"c:\windows\explorer.exe"));
+        assert!(refused(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+        assert!(refused(r"D:\apps\MacDock.exe"));
+        assert!(refused("Discord.exe"), "no full path");
+        assert!(!refused(r"C:\Program Files\Steam\steam.exe"));
+        assert!(!refused(r"C:\WindowsApps\x.exe"));
+    }
+
+    #[test]
+    fn an_exe_that_is_not_running_has_no_background_processes() {
+        assert!(!super::runs_in_background(r"C:\Nope\macdock-no-such-app.exe"));
+    }
+}
+
 /// Open Explorer with the file selected.
 pub fn show_in_explorer(path: &str) {
     unsafe {

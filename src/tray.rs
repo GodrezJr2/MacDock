@@ -18,6 +18,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub struct Icon {
+    /// ours, one per icon: two icons registered by GUID can share both hwnd and uid
+    pub key: u64,
     pub hwnd: u32,
     pub uid: u32,
     pub guid: Option<GUID>,
@@ -59,7 +61,16 @@ impl Icon {
 struct Host {
     hwnd: HWND,
     icons: Vec<Icon>,
+    next_key: u64,
     notify: isize, // the flyout to wake on changes
+}
+
+/// Drop deleted icons once their grace is over, and icons whose window is gone: an app that was killed or crashed
+/// never sends NIM_DELETE, and its icon would sit beside the one it adds when it starts again.
+fn prune(icons: &mut Vec<Icon>, now: Instant, alive: impl Fn(u32) -> bool) -> bool {
+    let n = icons.len();
+    icons.retain(|ic| alive(ic.hwnd) && (!ic.deleted || ic.visible(now)));
+    icons.len() != n
 }
 
 thread_local! {
@@ -134,7 +145,7 @@ pub fn start(notify: isize) -> bool {
         ) else {
             return false;
         };
-        HOST.with(|h| *h.borrow_mut() = Some(Host { hwnd, icons: Vec::new(), notify }));
+        HOST.with(|h| *h.borrow_mut() = Some(Host { hwnd, icons: Vec::new(), next_key: 0, notify }));
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetTimer(hwnd, TIMER_TOP, 500, None);
         broadcast();
@@ -207,8 +218,9 @@ fn on_notify(host: &mut Host, b: &[u8]) -> bool {
             let i = match pos {
                 Some(p) => p,
                 None => {
+                    host.next_key += 1;
                     host.icons.push(Icon {
-                        hwnd, uid, guid, callback: 0, version: 0, hicon: 0, tip: String::new(), name: app_name(hwnd), hidden: false, deleted: false, withdrawn_at: None, image: None, place: RECT::default(),
+                        key: host.next_key, hwnd, uid, guid, callback: 0, version: 0, hicon: 0, tip: String::new(), name: app_name(hwnd), hidden: false, deleted: false, withdrawn_at: None, image: None, place: RECT::default(),
                     });
                     host.icons.len() - 1
                 }
@@ -335,7 +347,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             HOST.with(|cell| {
                 if let Ok(mut host) = cell.try_borrow_mut() {
                     if let Some(host) = host.as_mut() {
-                        host.icons.retain(|ic| !ic.deleted || ic.visible(now));
+                        if prune(&mut host.icons, now, |w| IsWindow(HWND(w as usize as *mut _)).as_bool()) {
+                            let _ = PostMessageW(HWND(host.notify as *mut _), crate::flyout::WM_FLY_DATA, WPARAM(0), LPARAM(0));
+                        }
                     }
                 }
             });
@@ -376,7 +390,7 @@ mod tests {
 
     #[test]
     fn transient_updates_keep_the_icon_cell() {
-        let mut host = Host { hwnd: HWND::default(), icons: Vec::new(), notify: 0 };
+        let mut host = Host { hwnd: HWND::default(), icons: Vec::new(), next_key: 0, notify: 0 };
         let mut packet = [0u8; 296];
         assert!(on_notify(&mut host, &packet)); // add
         host.icons[0].image = Pixmap::new(1, 1);
@@ -404,6 +418,35 @@ mod tests {
         assert!(on_notify(&mut host, &packet));
         assert_eq!(host.icons.len(), 1);
         assert!(host.icons[0].visible(Instant::now() + WITHDRAW_GRACE));
+    }
+
+    #[test]
+    fn guid_icons_of_one_window_have_their_own_key() {
+        let mut host = Host { hwnd: HWND::default(), icons: Vec::new(), next_key: 0, notify: 0 };
+        let mut packet = [0u8; 8 + 952];
+        packet[8 + 4] = 7; // hWnd; uID stays 0 for both
+        packet[8 + 12] = 0x20; // NIF_GUID
+        for g in [1u8, 2, 1] {
+            packet[8 + 936] = g;
+            assert!(on_notify(&mut host, &packet));
+        }
+        assert_eq!(host.icons.len(), 2, "adding the first one again keeps its cell");
+        assert_eq!((host.icons[0].hwnd, host.icons[0].uid), (host.icons[1].hwnd, host.icons[1].uid));
+        assert_ne!(host.icons[0].key, host.icons[1].key);
+    }
+
+    #[test]
+    fn icons_of_a_closed_window_go_away() {
+        let mut host = Host { hwnd: HWND::default(), icons: Vec::new(), next_key: 0, notify: 0 };
+        let mut packet = [0u8; 296];
+        for h in [7u8, 8] {
+            packet[8 + 4] = h;
+            assert!(on_notify(&mut host, &packet));
+        }
+        assert!(!prune(&mut host.icons, Instant::now(), |_| true));
+        assert!(prune(&mut host.icons, Instant::now(), |h| h == 8));
+        assert_eq!(host.icons.len(), 1);
+        assert_eq!(host.icons[0].hwnd, 8);
     }
 
     #[test]

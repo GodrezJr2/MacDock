@@ -6,6 +6,16 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+### Added
+- "Force Quit…" in the dock menu of an app that closed its windows but still runs in the background, such as one that
+  closes to the tray (#44). Quit asks the app to close as before; Force Quit ends it, after a confirmation. It is not
+  offered while the app has a window open or for Windows' own programs.
+
+### Fixed
+- Tray flyout: a click could open another app's icon when two icons belonged to the same window (#44).
+- Tray flyout: icons of an app that closed or crashed without removing them are dropped, instead of staying next to
+  the new one (#44).
+
 ## [0.8.5] - 2026-12-19
 
 ### Fixed

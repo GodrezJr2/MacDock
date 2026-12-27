@@ -155,6 +155,13 @@ fn confirm_close_all(owner: HWND, app: &str, windows: usize) -> bool {
     unsafe { MessageBoxW(owner, PCWSTR(q.as_ptr()), w!("MacDock"), MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST) == IDOK }
 }
 
+/// Force Quit ends the app without asking it, so it always asks here first; Cancel is the default button.
+fn confirm_force_quit(owner: HWND, app: &str) -> bool {
+    let q = crate::i18n::t("Force quit {app}? It is still running in the background. Unsaved changes will be lost.").replace("{app}", app);
+    let q = shell::wide(&q);
+    unsafe { MessageBoxW(owner, PCWSTR(q.as_ptr()), w!("MacDock"), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST) == IDOK }
+}
+
 /// An app's windows are up above its icon: the picker's previews, or the fan of cards.
 fn previews_open() -> bool {
     crate::picker::is_open() || crate::fan::is_open()
@@ -291,6 +298,8 @@ struct Item {
     aumid: Option<String>,
     profile_directory: Option<String>,
     exe: Option<String>,
+    /// the exe its windows last belonged to; a shortcut can start another one (Discord's points at Update.exe)
+    win_exe: Option<String>,
     trash: bool,
     stack: bool,       // the Downloads stack
     batteries: bool,   // the wireless batteries tile (wireless.rs)
@@ -331,7 +340,7 @@ struct Item {
 impl Item {
     fn new(key: String, name: String, icon: Option<Rc<Pixmap>>, presence: f64) -> Item {
         Item {
-            key, name, launch: None, aumid: None, profile_directory: None, exe: None, trash: false, stack: false, batteries: false, folder: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(), ring: Vec::new(),
+            key, name, launch: None, aumid: None, profile_directory: None, exe: None, win_exe: None, trash: false, stack: false, batteries: false, folder: false, wide: 1.0, sep_before: false, icon, wins: Vec::new(), ring: Vec::new(),
             scale: 1.0, presence, leaving: false, x: 0.0, size: 0.0, bounce_t: 0.0,
             launching: false, launch_started: Instant::now(), wins_at_launch: 0,
             attention: false, attention_bounce: false, attention_started: Instant::now(), attention_last: None,
@@ -1494,6 +1503,9 @@ impl Dock {
 
         for it in &mut next {
             it.leaving = false;
+            if let Some(e) = it.wins.first().map(|w| &w.exe).filter(|e| e.is_some() && **e != it.win_exe) {
+                it.win_exe = e.clone();
+            }
             if initial {
                 it.presence = 1.0;
             }
@@ -1938,6 +1950,7 @@ impl Dock {
             Keep,
             Explorer,
             QuitApp,
+            ForceQuit(String),
             ChangeIcon,
             ResetIcon,
             HideStack,
@@ -2029,6 +2042,10 @@ impl Dock {
                     if it.running() {
                         add(Entry::Sep, None);
                         add(Entry::item("Quit"), Some(Do::QuitApp));
+                    } else if let Some(e) = it.win_exe.as_ref().or(it.exe.as_ref()).filter(|e| !it.folder && shell::runs_in_background(e)) {
+                        // Quit only closes windows, and some apps then stay in the tray
+                        add(Entry::Sep, None);
+                        add(Entry::item("Force Quit…"), Some(Do::ForceQuit(e.clone())));
                     }
                 }
                 // inward from the icon: above a bottom dock, beside a side dock
@@ -2101,6 +2118,11 @@ impl Dock {
             Do::QuitApp => {
                 for w in &self.items[i].wins {
                     shell::close(w.hwnd);
+                }
+            }
+            Do::ForceQuit(exe) => {
+                if confirm_force_quit(self.hwnd, &self.items[i].name) {
+                    shell::force_quit(&exe);
                 }
             }
             Do::CloseAll => {

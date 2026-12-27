@@ -22,8 +22,8 @@ const NIN_POPUPCLOSE: u32 = 0x407;
 pub struct TrayFly {
     opened: Instant,
     hosted: bool,
-    /// (hwnd, uid) per drawn cell, so a click finds its icon even if the list changed since
-    shown: Vec<(u32, u32)>,
+    /// the icon's key per drawn cell, so a click finds its icon even if the list changed since
+    shown: Vec<u64>,
     hot: Option<u32>,
 }
 
@@ -33,9 +33,9 @@ impl TrayFly {
     }
 
     fn with_icon(&self, id: u32, f: impl FnOnce(&tray::Icon)) {
-        let Some(&(h, u)) = self.shown.get(id.wrapping_sub(ID_ICON) as usize) else { return };
+        let Some(&key) = self.shown.get(id.wrapping_sub(ID_ICON) as usize) else { return };
         tray::with_icons(|icons| {
-            if let Some(ic) = icons.and_then(|v| v.iter().find(|i| i.hwnd == h && i.uid == u && i.active())) {
+            if let Some(ic) = icons.and_then(|v| v.iter().find(|i| i.key == key && i.active())) {
                 f(ic);
             }
         });
@@ -101,7 +101,7 @@ impl Content for TrayFly {
                 if let Some(img) = &ic.image {
                     ui.image(img, cx + (CELL - 20.0) / 2.0, cy + (ch - 20.0) / 2.0, 20.0, 20.0);
                 }
-                shown.push((ic.hwnd, ic.uid));
+                shown.push(ic.key);
             }
             y += n.div_ceil(5) as f32 * ch;
             y
@@ -115,8 +115,8 @@ impl Content for TrayFly {
         tray::with_icons(|icons| {
             let Some(icons) = icons else { return };
             for s in spots.iter().filter(|s| s.id >= ID_ICON) {
-                let Some(&(h, u)) = shown.get((s.id - ID_ICON) as usize) else { continue };
-                if let Some(ic) = icons.iter_mut().find(|i| i.hwnd == h && i.uid == u) {
+                let Some(&key) = shown.get((s.id - ID_ICON) as usize) else { continue };
+                if let Some(ic) = icons.iter_mut().find(|i| i.key == key) {
                     let (l, t) = (origin.0 + (s.x * dpi) as i32, origin.1 + (s.y * dpi) as i32);
                     ic.place = windows::Win32::Foundation::RECT { left: l, top: t, right: l + (s.w * dpi) as i32, bottom: t + (s.h * dpi) as i32 };
                 }

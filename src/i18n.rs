@@ -115,6 +115,7 @@ fn id(s: &str) -> Option<&'static str> {
         "System Settings…" => "Pengaturan Sistem…",
         "MacDock Settings…" => "Pengaturan MacDock…",
         "Force Quit…" => "Paksa Keluar…",
+        "Force quit {app}? It is still running in the background. Unsaved changes will be lost." => "Paksa keluar dari {app}? App ini masih berjalan di latar belakang. Perubahan yang belum disimpan akan hilang.",
         "Sleep" => "Tidur",
         "Restart…" => "Mulai Ulang…",
         "Shut Down…" => "Matikan…",
@@ -395,6 +396,7 @@ fn zh(s: &str) -> Option<&'static str> {
         "System Settings…" => "系统设置…",
         "MacDock Settings…" => "MacDock 设置…",
         "Force Quit…" => "强制退出…",
+        "Force quit {app}? It is still running in the background. Unsaved changes will be lost." => "要强制退出 {app} 吗？它仍在后台运行，未保存的更改将会丢失。",
         "Sleep" => "睡眠",
         "Restart…" => "重新启动…",
         "Shut Down…" => "关机…",
@@ -877,6 +879,7 @@ mod tests {
             "Click cycles through an app's windows", "Show dock over full-screen apps", "Menu bar over full-screen apps",
             "Alt+Space opens Spotlight", "Alt+` switches between an app's windows",
             "Show All Windows", "Minimize All", "Close All Windows", "Close all {n} windows of {app}?",
+            "Force Quit…", "Force quit {app}? It is still running in the background. Unsaved changes will be lost.",
         ] {
             assert!(id(s).is_some(), "no Indonesian for {s:?}");
             assert!(zh(s).is_some(), "no Simplified Chinese for {s:?}");
