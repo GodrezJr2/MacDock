@@ -729,6 +729,29 @@ impl Widgets {
         let pad = 16.0 * u;
         let t = d.t;
         let acc = self.accent(i);
+        if let Some(info) = crate::fly_cal::chinese::day(crate::i18n::lang(), t.wYear.into(), t.wMonth.into(), t.wDay.into()) {
+            let (cw, ch) = (w.min(h), (TILE * u).min(h));
+            let bottom = y + ch - pad - 18.0 * u;
+            let lunar_y = if info.events.is_empty() { bottom } else { bottom - 18.0 * u };
+            self.text(pm, tr(DAYS[t.wDayOfWeek as usize % 7]), 12.0, 700, acc, 255, x + pad, y + pad, 0);
+            if let Some((mark, color)) = info.schedule {
+                self.text(pm, if mark == "班" { "调休上班" } else { "放假" }, 12.0, 600, color.rgb(), 255, x + cw - pad, y + pad, 2);
+            }
+            let size = if info.events.is_empty() { 58.0 } else { 48.0 };
+            self.text(pm, &t.wDay.to_string(), size, 300, WHITE, 255, x + pad, y + pad + 12.0 * u, 0);
+            self.text(pm, &format!("{}年{}月", t.wYear, t.wMonth), 13.0, 600, WHITE, 176, x + pad, lunar_y - 18.0 * u, 0);
+            self.text(pm, &info.lunar, 12.0, 500, WHITE, 192, x + pad, lunar_y, 0);
+            let mut event_x = x + pad;
+            for (name, color) in &info.events {
+                event_x += self.text(pm, name, 12.0, 600, color.rgb(), 255, event_x, bottom, 0) + 5.0 * u;
+            }
+            if Self::wide(r) {
+                self.month_grid(pm, i, (x + cw, y + pad, w - cw - pad, h - 2.0 * pad), d, false);
+            } else if self.k(r) > 1.5 {
+                self.month_grid(pm, i, (x + pad, y + ch, w - 2.0 * pad, h - ch - pad), d, false);
+            }
+            return;
+        }
         let month = if crate::i18n::lang() == crate::i18n::Lang::ZhCn { format!("{}年{}月", t.wYear, t.wMonth) } else { format!("{} {}", tr(MONTHS[(t.wMonth as usize + 11) % 12]), t.wYear) };
         if Self::wide(r) || self.k(r) > 1.5 {
             // the day on the left (or on top), the month beside (or under) it
