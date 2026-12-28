@@ -6,6 +6,8 @@ Each release on GitHub uses its section from this file as its notes.
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-28
+
 ### Added
 - "Force Quit…" in the dock menu of an app that closed its windows but still runs in the background, such as one that
   closes to the tray (#44). Quit asks the app to close as before; Force Quit ends it, after a confirmation. It is not
